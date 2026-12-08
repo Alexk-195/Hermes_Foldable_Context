@@ -1,5 +1,5 @@
 # @file_purpose Background worker for LLM abstracts of large leaves (abstract blocks with abstract_of edge): scan, model calls outside the write lock, single writer thread, retry limits, clean shutdown
-# @keywords abstracts AbstractWorker worker_for stop_all poke wait_idle pending_abstracts abstract_of abstract block kind abstract stub_abstract background thread daemon failures retry shutdown atexit large leaf min_chars
+# @keywords abstracts AbstractWorker worker_for stop_all poke wait_idle pending_abstracts abstract_of abstract block kind abstract stub_abstract background thread daemon failures retry shutdown atexit large leaf min_chars max_chars no_text doubled budget NO_TEXT_BUDGET_CAP cut_at_boundary shorten retry
 """Abstracts of large leaves (ticket 1025; parent 1010 "Central concept").
 
 Pure Python, no Hermes imports. Every leaf above ``abstract.min_chars`` gets a short summary written by the model, stored as a
@@ -18,17 +18,29 @@ worker object per database path lives in the process (:func:`worker_for`) and ow
 
 **Failures.** A failed call (error, timeout, empty text, text not shorter than the leaf) is remembered in memory with a back-off
 (``RETRY_SECONDS`` times the number of failures) and given up after ``MAX_FAILURES``; a restart tries again. The leaf simply
-stays without an abstract; the headline fallback applies.
+stays without an abstract; the headline fallback applies. After a no-text failure (the reasoning model used the whole budget)
+the next try of the same leaf uses twice the budget, capped at ``NO_TEXT_BUDGET_CAP`` (ticket 1036). Answers longer than the
+hard limit (``abstract.max_chars``) are shortened once by the model, then cut at a boundary with `` [...]`` appended.
 
 **Shutdown.** :meth:`AbstractWorker.stop` (also at interpreter exit) sets a flag and joins the thread: a write that has begun is
 finished, no new one begins, model calls still running are abandoned (daemon threads, results dropped), so no block is left
 half-written.
 """
 import atexit
+import inspect
 import logging
 import queue
 import threading
 import time
+
+try:  # the no-text failure marker (ticket 1036); fall back to message matching if summariser cannot be imported
+    from .summariser import NoTextError
+except ImportError:  # loaded as a top-level module (tests, loading by file path)
+    try:
+        from summariser import NoTextError
+    except ImportError:  # pragma: no cover - very defensive
+        class NoTextError(ValueError):
+            pass
 
 log = logging.getLogger("lynx_blocks.abstracts")
 
@@ -37,12 +49,15 @@ MAX_FAILURES = 3  # then the leaf is given up until the process restarts
 RESCAN_SECONDS = 60.0  # the worker looks at the database at least this often while it has been poked
 FORGET_SECONDS = 3600.0  # a session that has not poked for this long is no longer scanned
 CANDIDATES = 8  # leaves looked at per scan
+NO_TEXT_BUDGET_CAP = 16000  # cap of the doubled abstract budget after no-text failures (ticket 1036)
 
 
 class StubAbstracter:
     """Development placeholder (``sum.stub``): the first characters of the block, no model call."""
 
-    def abstract(self, text, timeout=None, on_usage=None):
+    max_tokens = None  # no budget of its own; the worker may pass one, it is ignored
+
+    def abstract(self, text, timeout=None, on_usage=None, max_tokens=None):
         flat = " ".join(text.split())
         return "Abstract (stub, no LLM): " + flat[:300]
 
@@ -70,8 +85,9 @@ class AbstractWorker:
         self._sessions = {}  # session -> (_Params, time of the last poke)
         self._dirty = False
         self._active = {}  # leaf -> thread of a running model call
-        self._results = queue.Queue()  # (session, leaf, text or None, error or None, usage list, params)
+        self._results = queue.Queue()  # (session, leaf, text or None, error or None, usage list, params, no_text)
         self._failures = {}  # leaf -> (count, time of the last failure)
+        self._no_text = {}  # leaf -> consecutive no-text failures (the next try doubles the budget, ticket 1036)
         self.stats = {"created": 0, "failed": 0, "duplicate": 0}
 
     # ------------------------------------------------------------------ API for the engine
@@ -137,7 +153,7 @@ class AbstractWorker:
         """Store the finished abstracts (the only place that writes)."""
         while True:
             try:
-                session, leaf, text, error, usage, params = self._results.get_nowait()
+                session, leaf, text, error, usage, params, no_text = self._results.get_nowait()
             except queue.Empty:
                 return
             with self._lock:
@@ -153,18 +169,22 @@ class AbstractWorker:
             if error is None:
                 try:
                     if not isinstance(text, str) or not text.strip():
-                        raise ValueError("the model returned no text")
+                        raise NoTextError("the model returned no text")
                     text = text.strip()
                     size = store.info(leaf)["size"]
                     if len(text) >= size:
                         raise ValueError("the abstract (%d characters) is not shorter than the block (%d)" % (len(text), size))
                     new = store.add_abstract(session, leaf, text)
                     self.stats["created" if new else "duplicate"] += 1
+                    self._no_text.pop(leaf, None)
                     if new:
                         log.info("abstract B-%s written for block %s (%d -> %d characters)", new, leaf, size, len(text))
                     continue
                 except Exception as exc:  # a write problem counts as a failure of this leaf
+                    no_text = isinstance(exc, NoTextError)
                     error = "%s: %s" % (type(exc).__name__, exc)
+            if no_text:
+                self._no_text[leaf] = self._no_text.get(leaf, 0) + 1
             count = self._failures.get(leaf, (0, 0))[0] + 1
             self._failures[leaf] = (count, time.monotonic())
             self.stats["failed"] += 1
@@ -202,15 +222,42 @@ class AbstractWorker:
                 thread.start()
 
     def _call(self, session, leaf, text, params):
-        """One model call, in its own thread; no database access here (the writer thread stores the text and the usage row)."""
+        """One model call, in its own thread; no database access here (the writer thread stores the text and the usage row).
+        After ``no_text`` failures of the same leaf the budget is doubled each time (cap ``NO_TEXT_BUDGET_CAP``), so a
+        reasoning model that used the whole budget gets a larger one on the next try (ticket 1036)."""
         usage = []
+        kwargs = {}
+        budget = self._next_budget(leaf, params.abstracter)
+        if budget is not None:
+            kwargs["max_tokens"] = budget
+            log.info("abstract of block %s: %d no-text failure(s) before, retrying with a budget of %d tokens",
+                     leaf, self._no_text.get(leaf, 0), budget)
         try:
-            out = params.abstracter.abstract(text, timeout=params.timeout, on_usage=lambda r, c: usage.append((r, c)))
-            result = (session, leaf, out, None, usage, params)
+            out = params.abstracter.abstract(text, timeout=params.timeout,
+                                             on_usage=lambda r, c: usage.append((r, c)), **kwargs)
+            result = (session, leaf, out, None, usage, params, False)
         except Exception as exc:
-            result = (session, leaf, None, "%s: %s" % (type(exc).__name__, exc), usage, params)
+            result = (session, leaf, None, "%s: %s" % (type(exc).__name__, exc), usage, params,
+                      isinstance(exc, NoTextError))
         self._results.put(result)
         self._wake.set()
+
+    def _next_budget(self, leaf, abstracter):
+        """The doubled budget for this try of ``leaf`` (None = the abstracter's own budget), based on consecutive no-text failures."""
+        failures = self._no_text.get(leaf, 0)
+        if not failures:
+            return None
+        base = getattr(abstracter, "max_tokens", None)
+        if not base:
+            return None
+        try:
+            accepts_max_tokens = "max_tokens" in inspect.signature(abstracter.abstract).parameters or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in inspect.signature(abstracter.abstract).parameters.values())
+        except (TypeError, ValueError):
+            accepts_max_tokens = False
+        if not accepts_max_tokens:
+            return None
+        return min(NO_TEXT_BUDGET_CAP, int(base) * (2 ** failures))
 
 
 _WORKERS = {}

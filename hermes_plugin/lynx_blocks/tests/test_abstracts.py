@@ -348,3 +348,107 @@ def test_empty_answer_without_finish_reason_names_the_budget():
         LlmSummariser(llm, timeout=5, max_tokens=100).abstract("x")
     assert str(exc.value).startswith("the model returned no text (budget ")
     assert "finish_reason" not in str(exc.value)
+
+
+# ---------------------------------------------------------------- ticket 1036
+
+
+class SeqLlm:
+    """Fake LLM: returns the queued replies (empty string = no text, finish_reason length); captures (messages, kwargs)."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def complete(self, messages, **kw):
+        self.calls.append((messages, kw))
+        text = self.replies.pop(0)
+        return types.SimpleNamespace(text=text, finish_reason="length" if text == "" else "stop",
+                                     usage=types.SimpleNamespace(input_tokens=10))
+
+
+def test_too_long_abstract_is_shortened_by_one_retry(lynx_blocks_db):
+    from summariser import LlmSummariser
+    too_long = "Fact about the block. " * 200  # about 4400 characters, above the 1500 hard limit
+    llm = SeqLlm([too_long, "short abstract of the block"])
+    usage = []
+    s = LlmSummariser(llm, timeout=5, max_tokens=4000)
+    block = "UNIQUEBLOCKCONTENT " * 500
+    out = s.abstract(block, on_usage=lambda r, c: usage.append(c))
+    assert out == "short abstract of the block"
+    assert len(llm.calls) == 2
+    first_messages, first_kw = llm.calls[0]
+    assert "Block (%d characters)" % len(block) in first_messages[1]["content"]
+    assert "1500" in first_messages[1]["content"] and "1000" in first_messages[0]["content"]
+    shorten_messages, shorten_kw = llm.calls[1]
+    assert too_long.strip() in shorten_messages[1]["content"]  # the too-long abstract is sent, not the block
+    assert "UNIQUEBLOCKCONTENT" not in shorten_messages[1]["content"]
+    assert len(usage) == 2  # usage rows for both calls, also the shorten retry
+    assert first_kw["max_tokens"] == shorten_kw["max_tokens"] == 4000
+
+
+def test_still_too_long_after_the_shorten_retry_is_cut_at_a_boundary(lynx_blocks_db):
+    from summariser import LlmSummariser
+    too_long = "Sentence number %d of the abstract. " * 100  # well above the hard limit
+    still_long = "".join("Sentence number %d with some extra words here. " % i for i in range(80))
+    assert len(still_long) > 1500
+    llm = SeqLlm([too_long, still_long])
+    s = LlmSummariser(llm, timeout=5, max_tokens=4000)
+    out = s.abstract("the block itself")
+    assert out.endswith(" [...]") and len(out) <= 1500
+    assert out[:-len(" [...]")].rstrip().endswith(".")  # cut at a sentence boundary
+    assert len(llm.calls) == 2
+
+
+def test_shorten_retry_that_fails_falls_back_to_cutting_the_long_answer(lynx_blocks_db):
+    from summariser import LlmSummariser
+    too_long = "".join("Fact %d of the abstract, with words. " % i for i in range(120))
+    assert len(too_long) > 1500
+    llm = SeqLlm([too_long, ""])  # the retry exhausts its budget: no text
+    s = LlmSummariser(llm, timeout=5, max_tokens=4000)
+    out = s.abstract("the block")
+    assert out.endswith(" [...]") and len(out) <= 1500
+
+
+def test_no_text_failure_doubles_the_budget_on_the_next_try(lynx_blocks_db, monkeypatch):
+    monkeypatch.setattr(abstracts, "RETRY_SECONDS", 0.0)
+    from summariser import LlmSummariser
+    s = Store()
+    [leaf] = s.register_leaves(SID, [tree_store.Leaf("tool", big(6000), "u1")])
+    llm = SeqLlm(["", "", "abstract ok"])
+    summariser = LlmSummariser(llm, timeout=5, max_tokens=4000)
+    w = worker_for_test(s.db_path)
+    # with no back-off the worker retries inside one poked run: try 1 (4000) -> try 2 (8000) -> try 3 (cap 16000)
+    run_worker(s, summariser, worker=w)
+    assert [c[1]["max_tokens"] for c in llm.calls] == [4000, 8000, 16000]
+    assert s.abstract_of(leaf) is not None
+    rows = s.conn.execute("SELECT COUNT(*) FROM usage WHERE session = ? AND source = 'abstract'", (SID,)).fetchone()
+    assert rows[0] == 3  # usage rows for every call, also the failed ones
+
+
+def test_abstract_max_chars_setting_default_file_and_env(tmp_path, monkeypatch):
+    from context_ops_tool import EngineConfig
+    c = EngineConfig.from_env()
+    assert c.abstract_max_chars == 1500
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("abstract:\n  max_chars: 900\n", encoding="utf-8")
+    monkeypatch.setenv("LYNX_BLOCKS_CONFIG", str(cfg))
+    c = EngineConfig.from_env()
+    assert c.abstract_max_chars == 900
+    monkeypatch.setenv("LYNX_BLOCKS_ABSTRACT_MAX_CHARS", "1200")
+    c = EngineConfig.from_env()
+    assert c.abstract_max_chars == 1200
+    monkeypatch.setenv("LYNX_BLOCKS_ABSTRACT_MAX_CHARS", "0")  # invalid: keeps the file value
+    c = EngineConfig.from_env()
+    assert c.abstract_max_chars == 900
+
+
+def test_cut_at_boundary_prefers_sentence_and_line_boundaries():
+    from summariser import cut_at_boundary
+    text = ("First sentence. Second sentence! Third sentence?\nFourth line continues here with more words " * 30)
+    out = cut_at_boundary(text, 1500)
+    assert len(out) <= 1500 and out.endswith(" [...]")
+    assert out[:-len(" [...]")].rstrip().endswith((".", "!", "?", "\n")) or "\n" not in text  # boundary cut, not mid-word when a boundary exists
+    no_boundaries = "x" * 5000
+    out = cut_at_boundary(no_boundaries, 1500)
+    assert len(out) == 1500 and out.endswith(" [...]")

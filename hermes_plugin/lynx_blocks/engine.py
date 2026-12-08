@@ -315,7 +315,8 @@ class LynxBlocksEngine(ContextEngine):
             return None
         c = self.config
         return LlmSummariser(self.llm_handle, model=c.abstract_model, provider=c.abstract_provider,
-                             timeout=c.abstract_timeout, max_tokens=c.abstract_max_tokens)
+                             timeout=c.abstract_timeout, max_tokens=c.abstract_max_tokens,
+                             max_chars=c.abstract_max_chars)
 
     def _record_abstract_usage(self, store, session, result, input_chars):
         """Usage row of one abstract call (``source`` ``abstract``), written by the abstract worker's own connection."""

@@ -144,6 +144,7 @@ class EngineConfig:
     abstract_timeout: float = DEFAULTS["abstract"]["timeout"]
     abstract_max_tokens: int = DEFAULTS["abstract"]["max_tokens"]
     abstract_parallel: int = DEFAULTS["abstract"]["parallel"]
+    abstract_max_chars: int = DEFAULTS["abstract"]["max_chars"]
     db: Optional[str] = None
     limits: OpsLimits = field(default_factory=OpsLimits)
     _settings_loader: Optional[SettingsLoader] = field(default=None, repr=False, compare=False)
@@ -186,6 +187,7 @@ class EngineConfig:
         self.abstract_timeout = values["abstract"]["timeout"]
         self.abstract_max_tokens = values["abstract"]["max_tokens"]
         self.abstract_parallel = values["abstract"]["parallel"]
+        self.abstract_max_chars = values["abstract"]["max_chars"]
         self.db = values["db"]
         self.limits = OpsLimits(**values["ops"])
         return True

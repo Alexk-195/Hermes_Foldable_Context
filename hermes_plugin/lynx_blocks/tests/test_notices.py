@@ -312,7 +312,7 @@ def test_sum_timeout_rejects_the_op(store):
 def test_sum_empty_answer_and_missing_llm_reject(store):
     fill_session(store, pairs=3, size=600)
     summariser, _ = make_summariser(FakeLlm(text="  "), store)
-    assert "SUM rejected: summariser failed: ValueError: the model returned no text" in call_sum(store, summariser)
+    assert "SUM rejected: summariser failed: NoTextError: the model returned no text" in call_sum(store, summariser)
     nollm = LlmSummariser(lambda: None, timeout=1)
     assert "no ctx.llm available" in call_sum(store, nollm) and "plugins.enabled" in call_sum(store, nollm)
 

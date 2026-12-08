@@ -105,7 +105,8 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `abstract.model` | `LYNX_BLOCKS_ABSTRACT_MODEL` | main model | Model of the abstract calls; an override requires `allow_model_override`. |
 | `abstract.provider` | `LYNX_BLOCKS_ABSTRACT_PROVIDER` | main provider | Provider of the abstract calls. |
 | `abstract.timeout` | `LYNX_BLOCKS_ABSTRACT_TIMEOUT` | `60` seconds | Abstract call timeout. |
-| `abstract.max_tokens` | `LYNX_BLOCKS_ABSTRACT_MAX_TOKENS` | `4000` | Maximum abstract output tokens (reasoning included; sized for mandatory-reasoning models, ticket 1035). |
+| `abstract.max_tokens` | `LYNX_BLOCKS_ABSTRACT_MAX_TOKENS` | `4000` | Maximum abstract output tokens (reasoning included; sized for mandatory-reasoning models, ticket 1035). After a no-text failure the next try doubles the budget, capped at 16000 (ticket 1036). |
+| `abstract.max_chars` | `LYNX_BLOCKS_ABSTRACT_MAX_CHARS` | `1500` | Hard limit of an abstract in characters (same limit as stub texts); the target of 1000 stays in the prompt. Longer answers are shortened once by the model (the too-long abstract alone is sent, target 1000), then cut at a sentence or line boundary with ` [...]` appended (ticket 1036). |
 | `abstract.parallel` | `LYNX_BLOCKS_ABSTRACT_PARALLEL` | `2` | Abstract calls at the same time. |
 | `ops.max_ops` | — | `50` | Operations accepted per `context_ops` call. |
 | `ops.max_ids` | — | `200` | IDs or ranges accepted per field. |
