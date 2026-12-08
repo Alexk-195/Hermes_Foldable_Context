@@ -52,7 +52,7 @@ tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that inde
    Hermes profiles and `HERMES_HOME`s.
 5. **FOLD instead of DROP.** FOLD is the normal way to shrink and is lossless; it can fold several blocks into
    one stub, also stubs of earlier folds (group fold). DROP removes stubs that are no longer needed (folded
-   blocks, summaries): their content stays in the database and they stay loadable by their ID. DROP of an unfolded
+   blocks, summaries): their block files stay and they stay loadable by their ID. DROP of an unfolded
    original block only when a user message asks to forget something; it must name that user block
    (`DRP B-x u=B-y`), the engine checks that `B-y` is a real user message.
 6. **The LLM is told the fill level** only when needed, without breaking the cache:
@@ -72,9 +72,9 @@ tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that inde
    only extra LLM call is the SUMMARIZE operation, which writes a summary text on request of the main LLM
    (through `ctx.llm`, `agent/plugin_llm.py` L467-620, F-2A2MZ; `hermes_cli/plugins_context.py` L185-193,
    F-5B7D4).
-9. **Everything lands in SQLite, nothing is ever deleted.** Every block (each version of its content) and every
-   operation (applied or rejected, with author: main LLM or emergency `compress()`) is stored in
-   the plugin's SQLite database. DROP only takes a block off the frontier; the row stays in the database,
+9. **Everything is stored, nothing is ever deleted.** Every block is a file of its own (`blocks/<ID>.md`),
+   every operation (applied or rejected, with author: main LLM or emergency `compress()`) and every reference
+   between blocks is in the SQLite database, which holds no block content. DROP only takes a block off the frontier; the row stays in the database,
    marked `dropped` (for an original also with the authorising user block, see decision 5). This gives a full
    audit trail and lets every context state be rebuilt and replayed.
 10. **Every change leaves an exact trace.** The LLM never changes the context without a record of what was done:
@@ -139,8 +139,8 @@ short and allow ranges (`..`) wherever several blocks are named.
 - The new block gets its own `B-` ID, kind `summary`, and sits at the position of the first `r` block.
   The engine (not the LLM) appends `[sources: B-c, B-d, B-e, B-f]`, so the source list is always correct and
   every source can be brought back with LOAD.
-- The replaced blocks get state `summarized` with a pointer to the summary block; their content stays in the
-  database. No stubs for them, otherwise nothing is saved.
+- The replaced blocks get state `summarized` with a pointer to the summary block; their block files stay
+  unchanged. No stubs for them, otherwise nothing is saved.
 - Executed synchronously inside the `context_ops` call, like every other op. If the LLM call fails or the
   summary is not shorter than its sources, the op is rejected and nothing changes.
 - Rules: `r` must not contain protected blocks; a tool call and its result are replaced together or not
@@ -207,9 +207,10 @@ A tool call and its tool result are folded together, never split (strict provide
    2. fold the oldest unprotected blocks into inner nodes with a generated stub (author `emergency_compress`);
    3. respect the protection rules above and never split a tool pair;
    4. only if still too big, group-fold the oldest stubs into one inner node.
-6. **Block and operation database**: one machine-wide SQLite file (see "Block ID creation"), append-only, no
-   `DELETE`. See "Database schema" below. **The database is the only source of truth; the engine keeps no
-   context state of its own.**
+6. **Block files and reference database**: the content of every block is a file of its own; the machine-wide
+   SQLite database holds only IDs, references and logs (see "Block storage" and "Database schema" below).
+   Both are append-only: a block file is written once and never changed, no row is deleted. **Files and
+   database together are the only source of truth; the engine keeps no context state of its own.**
    - Why: Hermes runs several engine instances on the same session at the same time (main agent, subagents
      via `clone_for_agent()`, the gateway hygiene agent, `compress()` on a pooled thread) and creates fresh
      ones after a restart. Hermes' own session rows only hold messages with `message_uid`; block IDs, inner
@@ -236,19 +237,30 @@ A tool call and its tool result are folded together, never split (strict provide
 |---|---|
 | Scope | unique for the whole computer: all sessions, all Hermes profiles, every `HERMES_HOME`, every agent using the plugin |
 | Source | the `INTEGER PRIMARY KEY AUTOINCREMENT` row number of the `blocks` table in one machine-wide SQLite database; AUTOINCREMENT never reuses a number, even after rows were added in a failed transaction |
-| Location | default `~/.local/share/lynx_blocks/lynx_blocks.db`, overridable with the environment variable `LYNX_BLOCKS_DB`; deliberately not under `HERMES_HOME`, so the live and the dev Hermes share one ID space |
+| Location | database: default `~/.local/share/lynx_blocks/lynx_blocks.db`, overridable with `LYNX_BLOCKS_DB`; block files: `blocks/` next to the database; deliberately not under `HERMES_HOME`, so the live and the dev Hermes share one ID space |
 | Format | `B-` + Crockford Base32 of the row number as shortest big-endian bytes + one Luhn mod 32 check character, exactly like lynx_index `Uid` (1012) |
 | Length | payload = ceil(bits/5) characters (measured in 1012): up to 31 blocks 1, up to 1 023 2, up to 32 767 3, up to about 1 million 4, up to about 33.5 million 5; plus 1 check character and `B-` |
 | Concurrency | allocation happens inside the writing transaction; SQLite serialises writers across processes (WAL + `busy_timeout`), so parallel engines and processes never get the same number |
-| Tests | unit tests use a temporary database via `LYNX_BLOCKS_DB`, never the machine-wide file |
+| Tests | unit tests use a temporary database via `LYNX_BLOCKS_DB` (and so a temporary `blocks/` folder), never the machine-wide ones |
+
+## Block storage
+
+| Item | Definition |
+|---|---|
+| One file per block | `blocks/<block ID>.md`, e.g. `~/.local/share/lynx_blocks/blocks/B-7K3Q.md`; every node kind (leaf, fold stub, summary, LOD result) |
+| Format | plain UTF-8 Markdown, so the folder can later be indexed by lynx_index like any other source |
+| Header | a short front matter with the block's own metadata: `id`, `kind`, `session`, `role` (leaves), `message_uid` (leaves), `created`, `op` (creating op ID), `sources` (child/source IDs, for fold, summary and LOD blocks); then the content |
+| Immutable | written once (temp file + `fsync` + rename), then read-only (`chmod 444`); a fold or summary never edits a file, it creates a new block |
+| Order of writes | file first, then the database transaction; if the transaction fails, the orphan file stays and is logged; its ID is never reused (AUTOINCREMENT) |
+| Dropped blocks | the file stays; only the database marks the block `dropped` |
+| Folder size | flat folder at first; shard into subfolders if it ever slows down (decide when measured) |
 
 ## Database schema
 
 | Table | Columns | Purpose |
 |---|---|---|
-| `blocks` | block ID, session, `message_uid` (leaves only), kind, content hash, created at, creating op | the tree nodes |
-| `block_versions` | block ID, version, content, op | every content version (original, stub, summary); nothing is lost |
-| `block_state` | block ID, state, inner node it belongs to, op | current state per block |
+| `blocks` | block ID (AUTOINCREMENT, the ID allocator), session, `message_uid` (leaves only), kind, size, content hash, creating op | index of the block files: no content |
+| `block_state` | block ID, state, inner node it belongs to, op | state changes per block, append-only |
 | `edges` | from, to, kind, position among siblings, op | every reference between blocks; never updated or deleted |
 | `frontier` | session, op, position, block ID | the ordered list of rendered nodes, versioned per op |
 | `ops` | op ID, session, turn, raw DSL line, parsed op, author, result, reason, fill level before, fill level after | every operation, also rejected ones |
@@ -269,7 +281,8 @@ A tool call and its tool result are folded together, never split (strict provide
 | `loaded_from` | LOD result block | each loaded block | `LOD` |
 | `authorised_by` | dropped original | the user block that asked for it (`u=`) | `DRP` |
 
-Example: `FLD B-7K3Q..B-2N8P ...` creates node `B-5H1R` and stores one `fold` edge from `B-5H1R` to each block
+The database holds no block content: everything a reader needs is in the block files; the database is the
+index of IDs, references and logs. Example: `FLD B-7K3Q..B-2N8P ...` creates node `B-5H1R` and stores one `fold` edge from `B-5H1R` to each block
 in the range. The source IDs shown in a stub are rendered from these edges, never from text the LLM wrote.
 
 ## Compaction configuration
@@ -330,8 +343,8 @@ and context size over the run.
 - [ ] Plugin loads in Hermes with `context.engine: lynx_blocks`; IDs are rendered from the first request
 - [ ] `context_ops` applies FLD (one and several blocks, group fold), LOD (several references), DRP, SUM immediately; typo and unknown IDs are rejected with distinct
       messages; protected blocks cannot be changed
-- [ ] Every block version and every operation (also rejected ones) is in SQLite; DROP keeps the row, marked
-      `dropped`; no code path deletes rows (test)
+- [ ] Every block is a read-only file `blocks/<ID>.md`; every operation (also rejected ones) is in SQLite;
+      DROP keeps file and row, marked `dropped`; no code path deletes or rewrites a file or row (test)
 - [ ] Durable commit and request-only rendering give byte-identical message rendering (test; the system prompt
       rebuilt by Hermes is excluded)
 - [ ] Every stub names its source block IDs; every op is traceable from the database and the context (test)
