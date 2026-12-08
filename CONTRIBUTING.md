@@ -100,10 +100,19 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `emergency.chunk_tokens` | `LYNX_BLOCKS_EMERGENCY_CHUNK_TOKENS` | `30000` | Largest input of one summary call (also at most 40 % of the window); bigger sections are split. |
 | `emergency.parallel` | `LYNX_BLOCKS_EMERGENCY_PARALLEL` | `3` | Summary calls at the same time. |
 | `emergency.keep_task` | `LYNX_BLOCKS_EMERGENCY_KEEP_TASK` | `true` | The emergency folds leave the first real user message (the task) alone. |
+| `abstract.enabled` | `LYNX_BLOCKS_ABSTRACT_ENABLED` | `true` | Background abstracts of large leaves (ticket 1025): own blocks (kind `abstract`, edge `abstract_of`); `false` = none are written, existing ones are still used. |
+| `abstract.min_chars` | `LYNX_BLOCKS_ABSTRACT_MIN_CHARS` | `5000` | Leaves above this size get an abstract. |
+| `abstract.model` | `LYNX_BLOCKS_ABSTRACT_MODEL` | main model | Model of the abstract calls; an override requires `allow_model_override`. |
+| `abstract.provider` | `LYNX_BLOCKS_ABSTRACT_PROVIDER` | main provider | Provider of the abstract calls. |
+| `abstract.timeout` | `LYNX_BLOCKS_ABSTRACT_TIMEOUT` | `60` seconds | Abstract call timeout. |
+| `abstract.max_tokens` | `LYNX_BLOCKS_ABSTRACT_MAX_TOKENS` | `500` | Maximum abstract output tokens. |
+| `abstract.parallel` | `LYNX_BLOCKS_ABSTRACT_PARALLEL` | `2` | Abstract calls at the same time. |
 | `ops.max_ops` | — | `50` | Operations accepted per `context_ops` call. |
 | `ops.max_ids` | — | `200` | IDs or ranges accepted per field. |
 | `ops.target_text` | — | `500` | Recommended stub/focus length in characters. |
 | `ops.max_text` | — | `1500` | Hard stub/focus length limit in characters. |
+
+Abstract calls write `usage` rows with `source = 'abstract'` and purpose `lynx_blocks.abstract`.
 
 Measure the block-ID echo rate of a dev Hermes session with `scripts/echo_rate.py --since "YYYY-MM-DD HH:MM:SS"` (ticket 1023).
 Every database needs a directory of its own (`blocks/` sits next to the file, and two databases in one directory collide on

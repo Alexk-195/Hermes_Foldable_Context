@@ -1,5 +1,5 @@
 # @file_purpose The real SUM summariser: prompt, call through ctx.llm.complete with timeout, usage row; failure raises so the op is rejected
-# @keywords LlmSummariser build_messages SUM_SYSTEM_PROMPT summariser ctx.llm complete PluginLlm timeout sum_model sum_max_tokens usage source sum decisions file paths error messages open points
+# @keywords abstract build_abstract_messages ABSTRACT_SYSTEM_PROMPT LlmSummariser build_messages SUM_SYSTEM_PROMPT summariser ctx.llm complete PluginLlm timeout sum_model sum_max_tokens usage source sum decisions file paths error messages open points
 """SUMMARIZE through ``ctx.llm.complete`` (ticket 1017; parent 1010 "SUMMARIZE in detail").
 
 Pure Python, no Hermes imports: ``llm`` is any object with ``complete(messages, *, model, provider, max_tokens, timeout,
@@ -10,6 +10,7 @@ purpose, ...)`` returning ``.text`` and ``.usage`` (Hermes' ``PluginLlm``; tests
 (model error, trust refusal, timeout, empty answer) raises; the op is then rejected with the reason and nothing changes.
 The wall-clock timeout is enforced here with a worker thread (the host's own ``timeout`` argument is passed too, but a
 hung provider call must not hang the tool); an abandoned worker finishes on its own and its result is dropped.
+:meth:`LlmSummariser.abstract` (ticket 1025) is the same call for the abstract of one large block.
 """
 import concurrent.futures
 import logging
@@ -48,6 +49,27 @@ def build_messages(context_texts, replace_texts, focus):
     return [{"role": "system", "content": SUM_SYSTEM_PROMPT}, {"role": "user", "content": "\n\n".join(parts)}]
 
 
+ABSTRACT_SYSTEM_PROMPT = (
+    "You write the abstract of one large block (a tool result, file content, command output or message) for an AI agent. "
+    "The agent will see only your abstract in place of the block until it loads the block again, so it must decide from the "
+    "abstract whether it needs the original.\n"
+    "Say what the block is (kind of content, source such as the file path, command or URL if the text shows it), what it "
+    "contains, and the facts most likely to matter: names of files, functions, classes and variables, errors (quote the "
+    "first), key numbers and results, decisions, open points.\n"
+    "Invent nothing; do not guess or advise. Plain compact text, at most about 1000 characters, no preamble, no block ID."
+)
+INPUT_LIMIT = 60000  # characters of a block shown to the abstract call; a larger block is cut in the middle
+
+
+def build_abstract_messages(text):
+    """The chat messages of one abstract call: system prompt, then the block (cut in the middle above INPUT_LIMIT)."""
+    if len(text) > INPUT_LIMIT:
+        keep = INPUT_LIMIT * 2 // 3
+        text = "%s\n[... %d characters omitted ...]\n%s" % (text[:keep], len(text) - INPUT_LIMIT, text[-(INPUT_LIMIT - keep):])
+    return [{"role": "system", "content": ABSTRACT_SYSTEM_PROMPT},
+            {"role": "user", "content": "Block (%d characters):\n\n%s\n\nWrite the abstract now." % (len(text), text)}]
+
+
 class LlmSummariser:
     """Callable for SUM. ``llm``: object with ``complete`` or a zero-argument callable returning one (resolved at call
     time, so a late-bound host handle works). ``on_usage(result, input_chars, seconds)`` records the usage row."""
@@ -72,10 +94,18 @@ class LlmSummariser:
     def __call__(self, context_texts, replace_texts, focus, timeout=None):
         """``timeout``: seconds for this call (default ``self.timeout``; never more): the emergency folds pass the time
         that is left of their budget (ticket 1024)."""
+        messages = build_messages(context_texts, replace_texts, focus)
+        return self._complete(messages, timeout, "lynx_blocks.sum", self.on_usage)
+
+    def abstract(self, text, timeout=None, on_usage=None):
+        """The abstract of one large block (ticket 1025): same call path as SUM (timeout, thread, model settings), own prompt
+        and purpose ``lynx_blocks.abstract``. ``on_usage(result, input_chars)`` (default ``self.on_usage``) records the usage row."""
+        return self._complete(build_abstract_messages(text), timeout, "lynx_blocks.abstract", on_usage or self.on_usage)
+
+    def _complete(self, messages, timeout, purpose, on_usage):
         llm = self._resolve()
         timeout = min(self.timeout, timeout) if timeout else self.timeout
-        messages = build_messages(context_texts, replace_texts, focus)
-        kwargs = dict(max_tokens=self.max_tokens, timeout=timeout, purpose="lynx_blocks.sum")
+        kwargs = dict(max_tokens=self.max_tokens, timeout=timeout, purpose=purpose)
         if self.model:
             kwargs["model"] = self.model
         if self.provider:
@@ -87,11 +117,11 @@ class LlmSummariser:
             result = future.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
             raise TimeoutError("no answer within %g seconds" % timeout) from None
-        if self.on_usage is not None:
+        if on_usage is not None:
             try:
-                self.on_usage(result, sum(len(m["content"]) for m in messages))
+                on_usage(result, sum(len(m["content"]) for m in messages))
             except Exception:  # logging must never fail the op
-                log.warning("could not record the SUM usage row", exc_info=True)
+                log.warning("could not record the usage row of %s", purpose, exc_info=True)
         text = getattr(result, "text", None)
         if not isinstance(text, str) or not text.strip():
             raise ValueError("the model returned no text")

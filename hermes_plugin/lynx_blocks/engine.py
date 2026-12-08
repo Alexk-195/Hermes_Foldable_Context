@@ -32,11 +32,12 @@ from typing import Any, Dict, List, Optional
 from agent.context_engine import ContextEngine
 
 try:
-    from . import compaction, emergency, message_blocks, notices
+    from . import abstracts, compaction, emergency, message_blocks, notices
     from .context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops, stub_summariser, tool_schema
     from .summariser import LlmSummariser
     from .tree_store import Store, db_path_from_env
 except ImportError:  # loaded by file path without a package (see __init__.py)
+    import abstracts
     import compaction
     import emergency
     import message_blocks
@@ -101,9 +102,10 @@ class LynxBlocksEngine(ContextEngine):
     protect_last_n = 0
 
     def __init__(self, config: Optional[EngineConfig] = None, summariser=None, db_path=None,
-                 is_real_user_message=None, llm=None):
+                 is_real_user_message=None, llm=None, abstracter=None):
         self.config = config or EngineConfig.from_env()
         self.summariser = summariser
+        self.abstracter = abstracter  # injected ``abstract(text, timeout, on_usage)`` object (tests); else the ctx.llm call
         self.llm = llm  # ``ctx.llm`` when registered through the general plugin system, else None (see llm_handle)
         self._db_path_override = db_path
         self.db_path = db_path if db_path is not None else self.config.db
@@ -220,7 +222,7 @@ class LynxBlocksEngine(ContextEngine):
     def clone_for_agent(self) -> "LynxBlocksEngine":
         """A new engine with its own connection; copies only configuration and budget numbers, no context state."""
         clone = LynxBlocksEngine(self.config, self.summariser, self._db_path_override,
-                                 self.is_real_user_message, self.llm)
+                                 self.is_real_user_message, self.llm, self.abstracter)
         clone.context_length = self.context_length
         clone.threshold_tokens = self.threshold_tokens
         return clone
@@ -239,6 +241,7 @@ class LynxBlocksEngine(ContextEngine):
         out = message_blocks.build_request(self.store(), self.session_id, request_messages, conversation_messages,
                                            known=self._known, turn=None, rendered=self._rendered,
                                            id_style=self.config.id_style)
+        self._kick_abstracts()
         if out is not None:
             self._last_rendered_size = sum(len(message_blocks.content_text(m.get("content"))) for m in out)
         return out
@@ -299,6 +302,53 @@ class LynxBlocksEngine(ContextEngine):
         return LlmSummariser(self.llm_handle, model=self.config.sum_model, provider=self.config.sum_provider,
                              timeout=self.config.sum_timeout, max_tokens=self.config.sum_max_tokens,
                              on_usage=lambda result, chars: self._record_sum_usage(session, result, chars))
+
+    # ------------------------------------------------------------------ abstracts of large leaves (ticket 1025)
+
+    def _abstracter(self):
+        """The object that writes abstracts: the injected one, the development stub, the ``ctx.llm`` call, or None."""
+        if self.abstracter is not None:
+            return self.abstracter
+        if self.config.sum_stub:
+            return abstracts.StubAbstracter()
+        if self.llm_handle() is None:
+            return None
+        c = self.config
+        return LlmSummariser(self.llm_handle, model=c.abstract_model, provider=c.abstract_provider,
+                             timeout=c.abstract_timeout, max_tokens=c.abstract_max_tokens)
+
+    def _record_abstract_usage(self, store, session, result, input_chars):
+        """Usage row of one abstract call (``source`` ``abstract``), written by the abstract worker's own connection."""
+        usage = getattr(result, "usage", None)
+        store.log_usage(session, store.usage_count(session) + 1, getattr(usage, "input_tokens", 0) or 0,
+                        getattr(usage, "cache_read_tokens", 0) or 0, getattr(usage, "cache_write_tokens", 0) or 0,
+                        input_chars, window_tokens=None, op_id=store.latest_op_id(session), source="abstract")
+
+    def _kick_abstracts(self) -> None:
+        """Tell the background worker to look for leaves without an abstract. Returns at once; the work (database scan, model
+        calls, writes) happens in the worker's threads, never in the request. Never raises."""
+        c = self.config
+        if not c.abstract_enabled or not self.session_id:
+            return
+        try:
+            abstracter = self._abstracter()
+            if abstracter is None:
+                return
+            path = Path(self.db_path).expanduser() if self.db_path else db_path_from_env()
+            worker = abstracts.worker_for(path, lambda: Store(path))
+            worker.poke(self.session_id, c.abstract_min_chars, c.abstract_parallel, abstracter, c.abstract_timeout,
+                        self._record_abstract_usage)
+        except Exception:
+            log.warning("could not start the abstract worker", exc_info=True)
+
+    def abstract_worker(self):
+        """The background worker of this engine's database (tests wait on it with ``wait_idle``)."""
+        path = Path(self.db_path).expanduser() if self.db_path else db_path_from_env()
+        return abstracts.worker_for(path, lambda: Store(path))
+
+    def shutdown(self) -> None:
+        """Stop the abstract worker of this process cleanly (a write that has begun is finished; see :mod:`abstracts`)."""
+        abstracts.stop_all()
 
     # ------------------------------------------------------------------ emergency summaries (ticket 1024)
 

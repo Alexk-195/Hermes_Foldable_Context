@@ -8,6 +8,7 @@ file:./context.py:Script for printing context of the project for AI coding agent
 folder:./hermes_plugin:# Hermes Agent plugin sources (lynx_blocks context engine, ticket 1010)
 folder:./hermes_plugin/lynx_blocks:# lynx_blocks: Hermes context engine plugin with block IDs and the context_ops tool
 file:./hermes_plugin/lynx_blocks/__init__.py:Hermes plugin entry: register(ctx) registers the lynx_blocks context engine
+file:./hermes_plugin/lynx_blocks/abstracts.py:Background worker for LLM abstracts of large leaves (abstract blocks with abstract_of edge): scan, model calls outside the write lock, single writer thread, retry limits, clean shutdown
 file:./hermes_plugin/lynx_blocks/block_id.py:Block ID codec: B- prefix, Crockford Base32, Luhn mod 32 check character; parsing of ID lists with ranges kept as endpoints
 file:./hermes_plugin/lynx_blocks/compaction.py:Durable commit and emergency ladder of the lynx_blocks engine: stored rows vs frontier, stub rows with engine uids, folding of the oldest unprotected blocks, size and progress rules
 file:./hermes_plugin/lynx_blocks/config.example.yaml:
@@ -22,11 +23,14 @@ file:./hermes_plugin/lynx_blocks/ops_parser.py:Parser and syntax validation of t
 file:./hermes_plugin/lynx_blocks/plugin.yaml:
 file:./hermes_plugin/lynx_blocks/report.py:Measurement report of one lynx_blocks session (ticket 1018): fill level, ops per cleanup, cache per API call, first changed block, knowledge tree size and the tree itself
 file:./hermes_plugin/lynx_blocks/review_notes_hermes.md:# Review notes: `message_blocks.py`
+file:./hermes_plugin/lynx_blocks/schema_widen.py:Schema-only migration of an older lynx_blocks database: widens the CHECK constraints so block kind abstract and edge kind abstract_of are accepted, no row is touched
 file:./hermes_plugin/lynx_blocks/settings.py:Central defaults, safe YAML loading, validation, environment precedence, and mtime-based reload for lynx_blocks settings
 file:./hermes_plugin/lynx_blocks/summariser.py:The real SUM summariser: prompt, call through ctx.llm.complete with timeout, usage row; failure raises so the op is rejected
 folder:./hermes_plugin/lynx_blocks/tests:# pytest tests for the pure-logic modules of lynx_blocks (no Hermes imports, temporary LYNX_BLOCKS_DB)
 file:./hermes_plugin/lynx_blocks/tests/conftest.py:pytest setup for lynx_blocks: temporary LYNX_BLOCKS_DB per test, package dir on sys.path
 file:./hermes_plugin/lynx_blocks/tests/conv_helpers.py:Test helper: a fake Hermes conversation (rows with message_uid, request copy with system head) for message_blocks, context_ops_tool and engine tests
+file:./hermes_plugin/lynx_blocks/tests/test_abstracts.py:Tests of ticket 1025: abstracts of large leaves (abstract block, abstract_of edge) made by a background worker, never blocking, failure paths, shutdown, use in headlines, stubs and emergency summaries, settings
+file:./hermes_plugin/lynx_blocks/tests/test_abstracts_engine.py:Engine level tests of ticket 1025 (need Hermes): select_context starts the background abstracts without waiting, abstract usage rows with purpose lynx_blocks.abstract, switch off, emergency summaries and fallback stubs use abstracts
 file:./hermes_plugin/lynx_blocks/tests/test_block_id.py:Tests of block_id: Java test vectors of lynx_index, round trips, typo detection rate, lookalikes, ID lists and ranges
 file:./hermes_plugin/lynx_blocks/tests/test_block_id_extra.py:Additional edge-case tests for block_id low-level decoding and list limits
 file:./hermes_plugin/lynx_blocks/tests/test_compaction.py:Tests of compaction (pure): stub row uids, pending difference, durable commit rows, rendering unchanged after a commit, emergency ladder with protection and tool pairs, group fold, per-session uids (branch copies)

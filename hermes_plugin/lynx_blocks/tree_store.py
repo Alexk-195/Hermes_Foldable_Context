@@ -38,10 +38,11 @@ from pathlib import Path
 from typing import List, Optional
 
 try:
-    from . import block_id
+    from . import block_id, schema_widen
     from .settings import DEFAULT_DB, load_settings
 except ImportError:  # loaded as a top-level module (tests, loading by file path)
     import block_id
+    import schema_widen
     from settings import DEFAULT_DB, load_settings
 
 log = logging.getLogger("lynx_blocks.tree_store")
@@ -56,7 +57,7 @@ CREATE TABLE IF NOT EXISTS blocks (
     session TEXT NOT NULL,
     message_uid TEXT,
     role TEXT,
-    kind TEXT NOT NULL CHECK (kind IN ('leaf', 'fold', 'summary', 'loaded')),
+    kind TEXT NOT NULL CHECK (kind IN ('leaf', 'fold', 'summary', 'loaded', 'abstract')),
     created_at REAL NOT NULL,
     pair_of INTEGER
 );
@@ -80,7 +81,7 @@ CREATE TABLE IF NOT EXISTS edges (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     from_block INTEGER NOT NULL,
     to_block INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('fold', 'summary', 'context', 'loaded_from', 'authorised_by')),
+    kind TEXT NOT NULL CHECK (kind IN ('fold', 'summary', 'context', 'loaded_from', 'authorised_by', 'abstract_of')),
     position INTEGER NOT NULL,
     op_id INTEGER,
     line_from INTEGER,
@@ -155,6 +156,10 @@ TABLES = ("blocks", "block_files", "block_state", "edges", "frontier", "ops", "u
 TRIGGERS = "".join(
     "CREATE TRIGGER IF NOT EXISTS %s_no_%s BEFORE %s ON %s BEGIN SELECT RAISE(ABORT, 'lynx_blocks: append-only'); END;\n"
     % (t, w.lower(), w, t) for t in TABLES for w in ("UPDATE", "DELETE"))
+
+
+class _HasAbstract(Exception):
+    """Inside :meth:`Store.add_abstract`: the leaf got an abstract between the check and the write transaction."""
 
 
 class StoreError(Exception):
@@ -296,6 +301,7 @@ class Store:
                 if name not in have:
                     self.conn.execute("ALTER TABLE edges ADD COLUMN %s %s" % (name, decl))
             self.conn.execute(EDGES_TO_INDEX)
+            schema_widen.widen_checks(self.conn)
             have = {r["name"] for r in self.conn.execute("PRAGMA table_info(notices)")}
             for name, decl in NOTICE_COLUMNS:
                 if name not in have:
@@ -500,6 +506,54 @@ class Store:
         lines = self.lines(bid)
         return "[%s%s:%d-%d of %d] %s" % (label, block_id.encode(bid), first, last, len(lines),
                                           "\n".join(lines[first - 1:last]))
+
+    def abstract_of(self, bid):
+        """The abstract block (ticket 1025) of leaf ``bid`` (the newest, if there are several), or None."""
+        row = self.conn.execute("SELECT from_block FROM edges WHERE to_block = ? AND kind = 'abstract_of' "
+                                "ORDER BY id DESC LIMIT 1", (bid,)).fetchone()
+        return row[0] if row else None
+
+    def abstract_text(self, bid):
+        """The text of the abstract of ``bid``, or None (none written yet, or the file is unreadable)."""
+        a = self.abstract_of(bid)
+        if a is None:
+            return None
+        try:
+            return self.content(a)
+        except OSError:
+            return None
+
+    def pending_abstracts(self, session, min_chars, limit=20, skip=()):
+        """Leaves of ``session`` above ``min_chars`` characters that have no abstract yet, newest first, at most ``limit``;
+        ``skip``: block numbers to leave out (work in flight, recent failures). Derived from the database alone."""
+        out = []
+        rows = self.conn.execute(
+            "SELECT b.id FROM blocks b JOIN block_files f ON f.block_id = b.id WHERE b.session = ? AND b.kind = 'leaf' "
+            "AND f.size > ? AND NOT EXISTS (SELECT 1 FROM edges e WHERE e.to_block = b.id AND e.kind = 'abstract_of') "
+            "ORDER BY b.id DESC", (session, min_chars))
+        for (bid,) in rows:
+            if bid not in skip:
+                out.append(bid)
+                if len(out) >= limit:
+                    break
+        return out
+
+    def add_abstract(self, session, leaf, text):
+        """Store ``text`` as the abstract of ``leaf``: reserve a number, write the block file, then one transaction for
+        ``block_files``, state and the ``abstract_of`` edge (1014 write order). The abstract is no frontier node and writes no
+        ``ops`` row. Returns the new block number, or None when the leaf has an abstract already (another process was faster)."""
+        if self.abstract_of(leaf) is not None:
+            return None
+        [(bid, _)] = self.reserve(session, [("abstract", None, None, None)])
+        try:
+            with self.transaction([bid]) as tx:
+                if tx.conn.execute("SELECT 1 FROM edges WHERE to_block = ? AND kind = 'abstract_of'", (leaf,)).fetchone():
+                    raise _HasAbstract()
+                tx.new_block(bid, text, None)
+                tx.add_edge(bid, leaf, "abstract_of", 0, None)
+        except _HasAbstract:
+            return None
+        return bid
 
     def children(self, bid):
         """Children of an inner node (the blocks it replaced), one level; empty for leaves and loaded blocks."""

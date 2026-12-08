@@ -23,6 +23,14 @@ emergency: # emergency folds (ticket 1024): sections become summaries written by
   chunk_tokens: 30000 # largest input of one summary call (also capped at 40% of the window); bigger sections are split
   parallel: 3 # summary calls at the same time
   keep_task: true # the emergency folds leave the first real user message (the task) alone
+abstract: # abstracts of large leaves (ticket 1025): written in the background by a model, stored as own blocks (kind abstract, edge abstract_of)
+  enabled: true # false = no abstracts are written (existing ones are still used)
+  min_chars: 5000 # every leaf above this size gets an abstract
+  model: "" # abstract model; empty uses the main model (an override needs allow_model_override)
+  provider: "" # abstract provider; empty uses the main provider
+  timeout: 60 # abstract call timeout in seconds
+  max_tokens: 500 # maximum generated abstract tokens
+  parallel: 2 # abstract calls at the same time
 ops: # context_ops parser limits
   max_ops: 50 # operations accepted per context_ops call
   max_ids: 200 # IDs or ranges accepted per field

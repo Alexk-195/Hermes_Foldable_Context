@@ -37,6 +37,8 @@ DEFAULTS: dict[str, Any] = {
     "sum": {"model": "", "provider": "", "timeout": 120.0, "max_tokens": 2000, "stub": False},
     "emergency": {"summaries": True, "time_budget": 90.0, "loop_budget": 30.0, "chunk_tokens": 30000, "parallel": 3,
                   "keep_task": True},
+    "abstract": {"enabled": True, "min_chars": 5000, "model": "", "provider": "", "timeout": 60.0, "max_tokens": 500,
+                 "parallel": 2},
     "ops": {"max_ops": 50, "max_ids": 200, "target_text": 500, "max_text": 1500},
 }
 _ENVIRONMENT = {
@@ -61,11 +63,19 @@ _ENVIRONMENT = {
     "emergency.chunk_tokens": "LYNX_BLOCKS_EMERGENCY_CHUNK_TOKENS",
     "emergency.parallel": "LYNX_BLOCKS_EMERGENCY_PARALLEL",
     "emergency.keep_task": "LYNX_BLOCKS_EMERGENCY_KEEP_TASK",
+    "abstract.enabled": "LYNX_BLOCKS_ABSTRACT_ENABLED",
+    "abstract.min_chars": "LYNX_BLOCKS_ABSTRACT_MIN_CHARS",
+    "abstract.model": "LYNX_BLOCKS_ABSTRACT_MODEL",
+    "abstract.provider": "LYNX_BLOCKS_ABSTRACT_PROVIDER",
+    "abstract.timeout": "LYNX_BLOCKS_ABSTRACT_TIMEOUT",
+    "abstract.max_tokens": "LYNX_BLOCKS_ABSTRACT_MAX_TOKENS",
+    "abstract.parallel": "LYNX_BLOCKS_ABSTRACT_PARALLEL",
 }
 _CHOICES = {"id_style": ("prefix", "suffix", "tools_only")}  # keep in step with message_blocks.ID_STYLES
 _FRACTIONS = {"cleanup_fraction", "emergency_fraction", "emergency_target", "notice_step"}
 _NONNEGATIVE = {"protect_users", "protect_pairs", "emergency.time_budget", "emergency.loop_budget"}
-_POSITIVE = {"chars_per_token", "sum.timeout", "sum.max_tokens", "emergency.chunk_tokens", "emergency.parallel", "ops.max_ops", "ops.max_ids",
+_POSITIVE = {"chars_per_token", "sum.timeout", "sum.max_tokens", "emergency.chunk_tokens", "emergency.parallel", "abstract.min_chars", "abstract.timeout",
+             "abstract.max_tokens", "abstract.parallel", "ops.max_ops", "ops.max_ids",
              "ops.target_text", "ops.max_text"}
 
 

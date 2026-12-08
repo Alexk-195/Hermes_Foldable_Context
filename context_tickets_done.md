@@ -37,6 +37,8 @@ file:./tickets/done/1021_ticket.md:# Ticket 1021: Rejection messages for protect
 file:./tickets/done/1021_ticket_result.md:# Ticket 1021 Result
 file:./tickets/done/1022_ticket.md:# Ticket 1022: Emergency brake inside a tool loop and repeated cleanup notices
 file:./tickets/done/1022_ticket_result.md:# Ticket 1022 Result
+file:./tickets/done/1023_ticket.md:# Ticket 1023: Block ID rendering that the model does not imitate
+file:./tickets/done/1023_ticket_result.md:# Ticket 1023 Result
 file:./tickets/done/1024_ticket.md:# Ticket 1024: Emergency folds as summaries; headlines for leaves; LOD instead of re-reading
 file:./tickets/done/1024_ticket_result.md:# Ticket 1024 Result
 file:./tickets/done/1026_ticket.md:# Ticket 1026: DRP always allowed, u= optional

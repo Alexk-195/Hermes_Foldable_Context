@@ -333,12 +333,12 @@ A tool call and its tool result are folded together, never split (strict provide
 | `edges` | from, to, kind, position among siblings, op | every reference between blocks; never updated or deleted |
 | `frontier` | session, op, position, block ID | the ordered list of rendered nodes, versioned per op |
 | `ops` | op ID, session, turn, op code, raw DSL line, parsed op (JSON: code and IDs only), author, result, reason, fill level before, fill level after, created at | every operation, also rejected ones; the free text (stub, focus) is only in the raw line |
-| `usage` | session, API call, `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size, created at | per API call metrics |
+| `usage` | session, API call, `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size, created at, `source` (`main`, `sum`; `abstract` from 1025) | per API call metrics |
 | `commits` | session, op (frontier version the stored rows now contain), number of stored rows, created at | written when Hermes confirmed a durable commit (1016) |
 
 | Column | Values |
 |---|---|
-| `blocks.kind` | `leaf`, `fold`, `summary`, `loaded` |
+| `blocks.kind` | `leaf`, `fold`, `summary`, `loaded`, `abstract` (1025: model-written abstract of a large leaf; never a frontier node, no `ops` row) |
 | `block_state.state` | `visible`, `folded`, `summarized`, `dropped`, `unused` (number reserved for a new node, never used: rejected op or failed call) |
 | `ops.author` | `main_llm`, `emergency_compress`, `engine` (leaf registration) |
 | `ops.result` | `applied`, `rejected` |
@@ -351,9 +351,14 @@ A tool call and its tool result are folded together, never split (strict provide
 | `context` | SUM node | each block it only read (`c=`) | `SUM` |
 | `loaded_from` | LOD result block | each loaded block; a partial LOD also stores the line range on the edge (`line_from`, `line_to`, `line_total`, 1020) | `LOD` |
 | `authorised_by` | dropped original | the user block that asked for it (`u=`) | `DRP` |
+| `abstract_of` | abstract block (1025) | the large leaf it summarises | abstract worker (`abstracts.py`); at most one per leaf |
 
 The database holds no block content and the block files hold no metadata: the files are the content, the
-database is the index of IDs, metadata, references and logs. Example: `FLD B-7K3Q..B-2N8P ...` creates node `B-5H1R` and stores one `fold` edge from `B-5H1R` to each block
+database is the index of IDs, metadata, references and logs. **Abstracts (1025):** every leaf above `abstract.min_chars` (5000) gets
+an `abstract` block (content only, no front matter) with an `abstract_of` edge, written in the background by a worker thread that
+derives its work from the database (leaves above the size without such an edge), calls `ctx.llm` outside any write lock and stores
+the result with the 1014 write order; headlines (stubs, notices, DRP results), emergency summary inputs and fallback stubs use them. A
+database from before 1025 gets its CHECK constraints widened in place (`schema_widen.py`, schema text only). Example: `FLD B-7K3Q..B-2N8P ...` creates node `B-5H1R` and stores one `fold` edge from `B-5H1R` to each block
 in the range. The source IDs shown in a stub are rendered from these edges, never from text the LLM wrote.
 
 ## Compaction configuration

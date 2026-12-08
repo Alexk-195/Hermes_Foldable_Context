@@ -12,10 +12,10 @@ have one (FLD stub, SUM text, and emergency summaries from 1024). This ticket ad
 - Log usage of every abstract call; make the feature switchable in the settings (1019).
 
 ## Acceptance Criteria
-- [ ] Large leaves get an abstract block with an `abstract_of` edge; small ones do not (tests)
-- [ ] Abstract creation never blocks a request or holds the write lock (test)
-- [ ] Stubs and emergency summaries use abstracts when present (test)
-- [ ] All existing tests still pass
+- [x] Large leaves get an abstract block with an `abstract_of` edge; small ones do not (tests)
+- [x] Abstract creation never blocks a request or holds the write lock (test)
+- [x] Stubs and emergency summaries use abstracts when present (test)
+- [x] All existing tests still pass
 
 ## Related Tickets
 - Blocks: -

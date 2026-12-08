@@ -10,6 +10,9 @@ it is needed; nothing is stored, so a rule change applies to old blocks too. Use
 * the result of ``DRP`` on a stub (what becomes hidden),
 * the re-read hint (:func:`folded_reads`).
 
+A leaf that has an abstract (ticket 1025: a large block with its model-written summary, see :mod:`abstracts`) shows the abstract
+where the rules below take the first meaningful line or the start of the text; headlines stay the fallback for leaves without one.
+
 Rules: a *tool result* is ``<tool> <main argument>: <first meaningful line> (<size>)``; the tool and its argument come from
 the call of its pair (the assistant leaf ``[tool call name] {json}``), the main argument is a file path, a command or a
 query. A *message* is ``<role>: <start of its text>``. An inner node or loaded block gives the first line of its text.
@@ -22,6 +25,7 @@ try:
 except ImportError:  # loaded as a top-level module (tests, loading by file path)
     import block_id
 
+ABSTRACT_WIDTH = 170  # minimum width of the headline of a leaf that has an abstract
 WIDTH = 110  # default width of one headline in characters
 _ARG_KEYS = ("path", "file_path", "filepath", "file", "filename", "command", "cmd", "query", "pattern", "url", "q",
              "name", "text", "prompt")
@@ -163,6 +167,11 @@ def call_of(store, bid):
     return calls[index] if index < len(calls) else calls[-1]
 
 
+def abstract_line(abstract):
+    """The part of an abstract (ticket 1025) that stands in a headline: its text on one line; ``""`` without an abstract."""
+    return " ".join(abstract.split()) if abstract else ""
+
+
 def leaf_headline(store, bid, width=WIDTH):
     """Headline of one block (any kind); see the module doc for the rules."""
     kind, role, pair = _info(store, bid)
@@ -171,21 +180,24 @@ def leaf_headline(store, bid, width=WIDTH):
     text = store.content(bid)
     if kind != "leaf":
         return shorten(_LABEL.sub("", first_meaningful_line(text), count=1) or "(empty)", width)
+    abstract = store.abstract_text(bid) if hasattr(store, "abstract_text") else None  # ticket 1025
+    if abstract:
+        width = max(width, ABSTRACT_WIDTH)  # the abstract is the point: give it room
     if role == "tool":
         call = call_of(store, bid)
         head = (" ".join(p for p in call if p) if call else "tool result")
-        first = first_meaningful_line(text)
+        first = abstract_line(abstract) or first_meaningful_line(text)
         out = "%s: %s (%s)" % (head, shorten(first, max(20, width - len(head) - 22)), size_text(text)) if first \
             else "%s (%s)" % (head, size_text(text))
         return shorten(out, width + 24)
     if role == "assistant":
         calls = parse_calls(text)
         body = _assistant_text(text)
-        said = shorten(body, width) if body else ""
+        said = shorten(abstract_line(abstract) or body, width) if (abstract or body) else ""
         if calls and not said:
             return shorten("assistant: calls " + ", ".join(" ".join(p for p in c if p) for c in calls), width)
         return "assistant: " + said if said else "assistant: (empty)"
-    return "%s: %s" % (role or "block", shorten(text, width) or "(empty)")
+    return "%s: %s" % (role or "block", shorten(abstract_line(abstract) or text, width) or "(empty)")
 
 
 def list_headlines(store, ids, width=WIDTH):

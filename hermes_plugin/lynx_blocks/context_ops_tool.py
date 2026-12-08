@@ -105,6 +105,8 @@ class EngineConfig:
       false = headline stubs), ``time_budget`` / ``loop_budget`` seconds for the summary calls of ``compress()`` / of a fold inside
       a tool loop, ``chunk_tokens`` largest input of one call, ``parallel`` calls at once, ``keep_task`` (the first real user
       message is not folded by the emergency ladder);
+    * ``abstract_*`` (ticket 1025, file section ``abstract``): ``enabled`` (background abstracts of large leaves), ``min_chars``
+      (leaves above this size get one), ``model`` / ``provider``, ``timeout`` seconds, ``max_tokens``, ``parallel`` calls at once;
     * ``id_style`` (``LYNX_BLOCKS_ID_STYLE``, default ``prefix``; ticket 1023): where the block ID is rendered, ``prefix`` (start of
       every message), ``suffix`` (line ``\u27e6B-x\u27e7`` after every message) or ``tools_only`` (no ID on assistant messages);
     * ``sum_stub``: use the built-in :func:`stub_summariser` instead of the model call (``LYNX_BLOCKS_SUM_STUB=1``; development);
@@ -135,6 +137,13 @@ class EngineConfig:
     emergency_chunk_tokens: int = DEFAULTS["emergency"]["chunk_tokens"]
     emergency_parallel: int = DEFAULTS["emergency"]["parallel"]
     emergency_keep_task: bool = DEFAULTS["emergency"]["keep_task"]
+    abstract_enabled: bool = DEFAULTS["abstract"]["enabled"]
+    abstract_min_chars: int = DEFAULTS["abstract"]["min_chars"]
+    abstract_model: str = DEFAULTS["abstract"]["model"]
+    abstract_provider: str = DEFAULTS["abstract"]["provider"]
+    abstract_timeout: float = DEFAULTS["abstract"]["timeout"]
+    abstract_max_tokens: int = DEFAULTS["abstract"]["max_tokens"]
+    abstract_parallel: int = DEFAULTS["abstract"]["parallel"]
     db: Optional[str] = None
     limits: OpsLimits = field(default_factory=OpsLimits)
     _settings_loader: Optional[SettingsLoader] = field(default=None, repr=False, compare=False)
@@ -170,6 +179,13 @@ class EngineConfig:
         self.emergency_chunk_tokens = values["emergency"]["chunk_tokens"]
         self.emergency_parallel = values["emergency"]["parallel"]
         self.emergency_keep_task = values["emergency"]["keep_task"]
+        self.abstract_enabled = values["abstract"]["enabled"]
+        self.abstract_min_chars = values["abstract"]["min_chars"]
+        self.abstract_model = values["abstract"]["model"]
+        self.abstract_provider = values["abstract"]["provider"]
+        self.abstract_timeout = values["abstract"]["timeout"]
+        self.abstract_max_tokens = values["abstract"]["max_tokens"]
+        self.abstract_parallel = values["abstract"]["parallel"]
         self.db = values["db"]
         self.limits = OpsLimits(**values["ops"])
         return True

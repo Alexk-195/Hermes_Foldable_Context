@@ -44,6 +44,22 @@ def clip(text, limit):
     return "%s\n[... %d characters omitted ...]\n%s" % (text[:head], len(text) - head - tail, text[-tail:])
 
 
+ABSTRACT_INPUT_MIN = 5000  # a leaf of at least this many characters with an abstract goes into a summary call as its abstract
+
+
+def summary_input(store, bid, text):
+    """The text of block ``bid`` as input of an emergency summary call: ``text`` (the rendered block), or, for a large leaf that has
+    an abstract (ticket 1025), the abstract with a note of the original's size: a cheaper call that keeps the gist; the original
+    stays loadable. Without an abstract, or for a small block, ``text`` unchanged."""
+    if len(text) < ABSTRACT_INPUT_MIN:
+        return text
+    abstract = store.abstract_text(bid)
+    if not abstract:
+        return text
+    return "[%s] (abstract of a block of %d characters; the original is put away with the rest) %s" % (
+        block_id.encode(bid), len(text), abstract)
+
+
 def _accepts_timeout(fn):
     try:
         params = inspect.signature(fn).parameters

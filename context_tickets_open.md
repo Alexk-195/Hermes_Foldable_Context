@@ -6,8 +6,6 @@ file:./tickets/open/1000_ticket_result.md:# Ticket 1000 Result
 file:./tickets/open/1000_ticket_review.md:# Review of ticket 1000 (idea) and 1010 (implementation plan)
 file:./tickets/open/1010_ticket.md:# Ticket 1010: Hermes Agent plugin `lynx_blocks`: block-based context editing with `context_ops`
 file:./tickets/open/1010_ticket_result.md:# Ticket 1010 Result
-file:./tickets/open/1023_ticket.md:# Ticket 1023: Block ID rendering that the model does not imitate
-file:./tickets/open/1023_ticket_result.md:# Ticket 1023 Result
 file:./tickets/open/1025_ticket.md:# Ticket 1025: LLM abstracts for large leaves as abstract_of blocks
 file:./tickets/open/1025_ticket_result.md:# Ticket 1025 Result
 

@@ -1,9 +1,22 @@
 # Ticket 1025 Result
 
-[Brief summary of what was accomplished]
+Every leaf above `abstract.min_chars` (default 5000 characters) now gets a model-written abstract, made in the background after registration and stored as its own block (`blocks/<B-ID>.md`, kind `abstract`, content only, edge `abstract_of` to the leaf). Requests never wait for it and no write lock is held while the model works. Stubs, notices, DRP results, emergency summary inputs and the headline fallback use abstracts when present.
 
 ## Changes Made
+- `abstracts.py` (new): `AbstractWorker`, one per database path (`worker_for`), one daemon writer thread plus short daemon threads for the model calls (at most `parallel`). Work is derived from the database (`Store.pending_abstracts`: leaves of the session above the size without an `abstract_of` edge), so engine instances stay stateless and a restart or other process finds the same work. Only the writer thread writes (`Store.add_abstract`, 1014 order: reserve number, file, one short transaction; no `ops` row, so request caches and the usage `op_id` check are not disturbed). Failures back off (60 s x count) and stop after 3 tries until restart; the leaf stays without abstract. `stop()` / `stop_all()` (also `atexit`, `engine.shutdown()`): a begun write is finished, none begins afterwards, running calls are abandoned.
+- `tree_store.py`: kind `abstract` and edge `abstract_of` in the schema; `abstract_of`, `abstract_text`, `pending_abstracts`, `add_abstract` (refuses a second abstract of the same leaf, also across processes).
+- `schema_widen.py` (new): an older database has CHECK constraints that reject the new kinds; their text in `sqlite_master` is widened in place (no row touched). Separate module because a test forbids any `UPDATE ... SET` in `tree_store.py`.
+- `summariser.py`: `LlmSummariser.abstract()` (own prompt, purpose `lynx_blocks.abstract`, same timeout/thread path as SUM, input over 60 000 characters cut in the middle).
+- `engine.py`: `_kick_abstracts()` after `select_context` builds the request (a poke, returns at once), `_record_abstract_usage` (usage row `source='abstract'`), `abstract_worker()`, `shutdown()`, injectable `abstracter=`; `sum.stub` uses a placeholder abstracter. Without `ctx.llm` nothing happens.
+- `headlines.py`: a leaf with an abstract shows it in its headline (min width 170) instead of the first line: stubs (`headline_stub`), notice candidates, DRP results. `emergency.summary_input` + `compaction._fold_runs`: emergency summary calls get the abstract (with the original's size) for leaves of 5000+ characters that have one; the "shorter than sources" check still uses the originals.
+- Settings: section `abstract` (`enabled`, `min_chars`, `model`, `provider`, `timeout`, `max_tokens`, `parallel`) with env overrides, `config.example.yaml`, `CONTRIBUTING.md`; `EngineConfig` fields.
+- `tickets/open/1010_ticket.md`: schema tables (kind, edge, usage source) and the abstract concept.
 
 ## Testing
+- Pure suite: `cd /home/mint/lynx_agent && .../venv/bin/python -m pytest -q` -> `305 passed, 8 skipped`.
+- Hermes suite: `cd /home/mint/hermes_dev && HERMES_HOME=/home/mint/.hermes_dev scripts/run_tests.sh /home/mint/lynx_agent/hermes_plugin/lynx_blocks/tests -q` -> `Summary: 23 files, 374 tests passed, 0 failed`.
+- New: `tests/test_abstracts.py` (20: large get abstract and small/exactly-threshold do not, no frontier/render change, usage rows, second connection writes while the model is blocked, failures: error/timeout/empty/not shorter with retry limit, back-off, restart finds pending work from the DB, duplicate, shutdown without half-written block, old-database widening, headlines/stub/summary input, settings, summariser call) and `tests/test_abstracts_engine.py` (8, Hermes: select_context does not wait, no write lock held, switch off, no llm, failing model, emergency summary input, fallback stub, notice candidates).
 
 ## Notes
+- Decisions: abstracts need no ops row and no frontier snapshot (own blocks reachable only via the edge); the worker scans only sessions that poked in the last hour; default `enabled: true` because every large content should always have a summary; abstract timeout 60 s and 500 tokens (the prompt asks for about 1000 characters).
+- Not done / limits: the abstract worker costs nothing when `ctx.llm` is missing (the engine that Hermes loads via `context.engine` finds it through `llm_handle()`, as for SUM). Not tested against a live Hermes session. The `blocks/` directory next to the DB file (two DBs in one directory share it) is left alone as agreed.

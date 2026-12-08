@@ -455,7 +455,8 @@ def _fold_runs(store, session, state, pos, runs, protected, turn, is_real_user, 
     wanted = [i for i, run in enumerate(runs) if sizes[i] >= emergency.MIN_SUMMARY_CHARS and task not in run]
     texts = {}
     if summaries.active() and wanted:
-        results = summaries.run([(background, [state.nodes[pos[b]].text for b in runs[i]]) for i in wanted])
+        results = summaries.run([(background, [emergency.summary_input(store, b, state.nodes[pos[b]].text) for b in runs[i]])
+                                 for i in wanted])
         texts = {i: t for i, t in zip(wanted, results) if t}
     made = 0
     for i, run in enumerate(runs):
