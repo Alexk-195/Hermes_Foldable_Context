@@ -200,6 +200,34 @@ def test_multimodal_and_empty_content(store):
     assert store.content(by[c.rows[0]["message_uid"]]) == "look\n[image_url]"
 
 
+def test_strip_echo_content_strips_ids_from_text_after_non_text_part():
+    image = {"type": "image_url", "image_url": {"url": "image"}}
+    valid_id = block_id.encode(123)
+    content = [image, {"type": "text", "text": "[%s] [B-ZZ5] answer" % valid_id}]
+
+    assert mb._strip_echo_content(content) == [image, {"type": "text", "text": "answer"}]
+    assert content[0] is image
+    assert content[1]["text"] == "[%s] [B-ZZ5] answer" % valid_id
+
+
+def test_strip_echo_content_strips_id_at_end_of_last_text_part_after_image():
+    image = {"type": "image_url", "image_url": {"url": "image"}}
+    valid_id = block_id.encode(456)
+    content = [image, {"type": "text", "text": "caption"}, {"type": "text", "text": "answer\n[%s]" % valid_id}]
+
+    assert mb._strip_echo_content(content) == [image, {"type": "text", "text": "caption"},
+                                               {"type": "text", "text": "answer"}]
+
+
+def test_strip_echo_content_handles_string_none_and_content_without_text_parts():
+    valid_id = block_id.encode(789)
+    content = [{"type": "image_url", "image_url": {"url": "image"}}, {"type": "audio", "data": "..."}]
+
+    assert mb._strip_echo_content("[%s] answer\n[%s]" % (valid_id, valid_id)) == "answer"
+    assert mb._strip_echo_content(None) is None
+    assert mb._strip_echo_content(content) == content
+
+
 def test_protected_blocks_users_and_newest_pairs(store):
     c = Conv()
     for i in range(5):

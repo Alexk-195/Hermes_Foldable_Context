@@ -1,5 +1,5 @@
 # Review notes: `message_blocks.py`
 
-1. **Echoed block IDs survive when text follows a non-text content part** — `message_blocks.py:101–115` (especially 106–114), used by `render_leaf()` at 229–238. `_strip_echo_content()` only rewrites a text part when its list index is 0; if an image or other non-text part comes first, it breaks at the first text part and returns the original list. `render_leaf()` then prepends the current ID while leaving the echoed ID in that text, so assistant context contains duplicate IDs. Reproduced with `[image_url, text("[B-1Y] answer")]`: the output retains `[B-1Y]` after adding the new prefix. Rewrite the first text part in place regardless of its index.
+1. Resolved: fixed in 1023, test in 1031
 
 2. **Alignment check may accept mismatched same-shape rows** — `message_blocks.py:265–275`, with positional mapping at 295–310. `_aligned()` checks only role, `tool_call_id`, and tool-call IDs; two same-role rows with no calls can be reordered or have different content and still pass. `build_request()` then associates API rows with block IDs by index. If callers can supply such divergent rows, a block ID can be attached to the wrong message; if this cannot happen by contract, document that invariant. Otherwise, add a stable correspondence check or fail open.
