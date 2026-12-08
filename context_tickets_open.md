@@ -6,4 +6,20 @@ file:./tickets/open/1000_ticket_result.md:# Ticket 1000 Result
 file:./tickets/open/1000_ticket_review.md:# Review of ticket 1000 (idea) and 1010 (implementation plan)
 file:./tickets/open/1010_ticket.md:# Ticket 1010: Hermes Agent plugin `lynx_blocks`: block-based context editing with `context_ops`
 file:./tickets/open/1010_ticket_result.md:# Ticket 1010 Result
+file:./tickets/open/1011_ticket.md:# Ticket 1011: Plugin skeleton, dev HERMES_HOME and starting Hermes from the worktree
+file:./tickets/open/1011_ticket_result.md:# Ticket 1011 Result
+file:./tickets/open/1012_ticket.md:# Ticket 1012: Block ID codec: B- prefix, Crockford Base32, Luhn mod 32
+file:./tickets/open/1012_ticket_result.md:# Ticket 1012 Result
+file:./tickets/open/1013_ticket.md:# Ticket 1013: context_ops DSL: parser and validation
+file:./tickets/open/1013_ticket_result.md:# Ticket 1013 Result
+file:./tickets/open/1014_ticket.md:# Ticket 1014: Knowledge tree database and op semantics
+file:./tickets/open/1014_ticket_result.md:# Ticket 1014 Result
+file:./tickets/open/1015_ticket.md:# Ticket 1015: Context engine: rendering, context_ops tool, protection rules, usage log
+file:./tickets/open/1015_ticket_result.md:# Ticket 1015 Result
+file:./tickets/open/1016_ticket.md:# Ticket 1016: Compaction: compress() ladder, durable commit, overflow and hygiene
+file:./tickets/open/1016_ticket_result.md:# Ticket 1016 Result
+file:./tickets/open/1017_ticket.md:# Ticket 1017: Fill-level notices, cleanup trigger and SUM via ctx.llm
+file:./tickets/open/1017_ticket_result.md:# Ticket 1017 Result
+file:./tickets/open/1018_ticket.md:# Ticket 1018: End-to-end test in tmux session hermes and measurement log
+file:./tickets/open/1018_ticket_result.md:# Ticket 1018 Result
 
