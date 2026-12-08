@@ -102,27 +102,25 @@ def test_two_instances_racing_notify_once(store):
     assert sum(1 for g in got if g) == 1
 
 
-def test_notice_in_a_tool_loop_appends_to_the_new_result_only(store):
+def test_tool_result_hook_no_longer_carries_the_notice(store):
+    """Ticket 1070: the in-loop notice is a request-only message of select_context; the hook leaves results alone (and
+    writes no notice row), also far above the cleanup line."""
     fill_session(store)
-    usage(store, 400)  # below the line: nothing
+    usage(store, 400)
     hooks = LynxHooks(cfg())
-    assert hooks.transform_tool_result(tool_name="read_file", result="small", session_id=S) is None
-    out = hooks.transform_tool_result(tool_name="read_file", result="x" * 2000, session_id=S)  # 400 + 500 tokens: above
-    assert out.startswith("x" * 2000 + "\n\n[SYSTEM NOTICE - context cleanup]")
-    assert hooks.transform_tool_result(tool_name="read_file", result="more", session_id=S) is None  # once
-    assert store.last_notice(S)["place"] == "tool_loop"
-    # context_ops reports the fill itself and is never extended; non-text results are left alone
-    other = LynxHooks(cfg())
-    assert other.transform_tool_result(tool_name="context_ops", result="x" * 9999, session_id=S) is None
-    assert other.transform_tool_result(tool_name="read_file", result={"a": 1}, session_id=S) is None
+    assert hooks.transform_tool_result(tool_name="read_file", result="x" * 20000, session_id=S) is None
+    assert store.last_notice(S) is None
+    assert hooks.transform_tool_result(tool_name="context_ops", result="x" * 9999, session_id=S) is None
+    assert hooks.transform_tool_result(tool_name="read_file", result={"a": 1}, session_id=S) is None
 
 
-def test_turn_start_notice_is_not_repeated_in_the_loop(store):
+def test_turn_start_notice_is_not_repeated_by_the_tool_result_hook(store):
     fill_session(store)
     usage(store, 700)
     hooks = LynxHooks(cfg(notice_step=0))  # without steps: one notice per crossing
     assert hooks.pre_llm_call(session_id=S, user_message="go")
     assert hooks.transform_tool_result(tool_name="read_file", result="r" * 5000, session_id=S) is None
+    assert store.conn.execute("SELECT COUNT(*) FROM notices WHERE kind='notice'").fetchone()[0] == 1
 
 
 def test_real_tokens_and_own_estimate_are_combined(store):
@@ -441,3 +439,30 @@ def test_older_notice_rows_without_a_step_count_as_level_one(store):
 
 def test_syntax_reminder_mentions_partial_lod():
     assert "B-x:<from>-<to>" in notices.SYNTAX_REMINDER  # ticket 1020
+
+
+def test_request_only_notice_size_is_left_out_of_fill_and_overhead(store):
+    """Ticket 1070: the usage row remembers the characters of the notice that request carried; they are not frontier."""
+    fill_session(store)
+    chars = store.fill_chars(S)
+    store.log_usage(S, 1, 1000, 0, 0, chars, window_tokens=WINDOW, op_id=store.latest_op_id(S), notice_chars=400)
+    usage_row = store.last_usage(S)
+    assert notices.overhead_tokens(store, S, usage_row, 4) == 1000 - 100 - chars // 4
+    assert notices.fill_tokens(store, S, cfg()) == (900, "real")
+    store.log_usage(S, 2, 1000, 0, 0, chars, window_tokens=WINDOW, op_id=store.latest_op_id(S))
+    assert notices.fill_tokens(store, S, cfg()) == (1000, "real")
+
+
+def test_standing_notice_needs_a_notice_row_the_line_and_no_applied_main_op(store):
+    fill_session(store)
+    usage(store, 700)
+    assert notices.standing_notice(store, S, cfg()) is None  # nothing was given yet: only check_notice starts a crossing
+    assert notices.check_notice(store, S, cfg(), "tool_loop")
+    assert "CONTEXT ENGINE NOTICE" in notices.standing_notice(store, S, cfg())
+    assert "CONTEXT ENGINE NOTICE" in notices.standing_notice(store, S, cfg())  # again and again
+    usage(store, 300)
+    assert notices.standing_notice(store, S, cfg()) is None  # below the line
+    usage(store, 700)
+    store.conn.execute("INSERT INTO ops (session, code, raw, author, result, reason, created_at) "
+                       "VALUES (?, 'FLD', 'x', 'main_llm', 'applied', '', 9999999999)", (S,))
+    assert notices.standing_notice(store, S, cfg()) is None  # the model tidied up

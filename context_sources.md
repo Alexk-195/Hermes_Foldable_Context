@@ -5,6 +5,10 @@ file:./CONTRIBUTING.md:# Guide for contributing to the project. Read this before
 file:./MEMORIES.md:# Project Memory - Important Cross-Cutting Notes
 file:./README.md:# Lynx Blocks: persistent context trees for Hermes agents
 file:./context.py:Script for printing context of the project for AI coding agents
+folder:./docs:# Purpose of docs/
+folder:./docs/paper:# Purpose of docs/paper/
+file:./docs/paper/lynx_blocks.pdf:
+file:./docs/paper/lynx_blocks.tex:LaTeX source of the lynx_blocks paper (the method implemented in tickets 1000-1050); built to lynx_blocks.pdf with latexmk -pdf
 folder:./hermes_plugin:# Hermes Agent plugin sources (lynx_blocks context engine, ticket 1010)
 folder:./hermes_plugin/lynx_blocks:# lynx_blocks: Hermes context engine plugin with block IDs and the context_ops tool
 file:./hermes_plugin/lynx_blocks/__init__.py:Hermes plugin entry: register(ctx) registers the lynx_blocks context engine
@@ -16,7 +20,7 @@ file:./hermes_plugin/lynx_blocks/context_ops_tool.py:The context_ops tool: schem
 file:./hermes_plugin/lynx_blocks/emergency.py:Summary calls and fallback stub texts of the emergency folds: time budget, parallel calls, clipping of oversized input, headline-list stubs
 file:./hermes_plugin/lynx_blocks/engine.py:LynxBlocksEngine: Hermes ContextEngine that renders the knowledge tree into each request, serves the context_ops tool and logs usage
 file:./hermes_plugin/lynx_blocks/headlines.py:Deterministic one-line headlines of blocks (no LLM, computed at render time, never stored): tool name, main argument, first meaningful line, size; start of message texts
-file:./hermes_plugin/lynx_blocks/hooks.py:Plugin hooks of lynx_blocks: pre_llm_call (cleanup notice at turn start) and transform_tool_result (notice on the newest tool result in a tool loop)
+file:./hermes_plugin/lynx_blocks/hooks.py:Plugin hooks of lynx_blocks: pre_llm_call (cleanup notice at turn start) and transform_tool_result (re-read hint only; the in-loop notice moved to select_context, ticket 1070)
 file:./hermes_plugin/lynx_blocks/message_blocks.py:Hermes message rows to knowledge-tree leaves and back: leaf registration by message_uid, request rendering of the frontier, protection sets
 file:./hermes_plugin/lynx_blocks/notices.py:Fill level and cleanup notice of lynx_blocks: own estimate plus real prompt_tokens, once-per-crossing state in the database, text with the largest foldable blocks
 file:./hermes_plugin/lynx_blocks/ops_parser.py:Parser and syntax validation of the context_ops DSL string: FLD LOD DRP SUM lines to parsed ops or line errors
@@ -43,7 +47,7 @@ file:./hermes_plugin/lynx_blocks/tests/test_engine.py:Engine tests that import H
 file:./hermes_plugin/lynx_blocks/tests/test_id_style.py:Tests of ticket 1023: block ID rendering styles (prefix, suffix, tools_only), echo stripping at both ends, tool description per style, final-reply hook, addressing assistant blocks without their own ID
 file:./hermes_plugin/lynx_blocks/tests/test_message_blocks.py:Tests of message_blocks: leaf registration by message_uid, deterministic request rendering, fold stubs, replay data, role structure, fail-open cases, protection sets
 file:./hermes_plugin/lynx_blocks/tests/test_notices.py:Pure tests of ticket 1017: cleanup notice once per crossing (turn start and tool loop, state in the database), notice text, echo stripping, SUM through a fake ctx.llm with failure and timeout paths
-file:./hermes_plugin/lynx_blocks/tests/test_notices_hermes.py:Tests of ticket 1017 that import Hermes: notice through the real pre_llm_call collector and transform_tool_result hook, injection never changes sent bytes, engine re-arm and SUM through a fake ctx.llm, register(ctx) wiring
+file:./hermes_plugin/lynx_blocks/tests/test_notices_hermes.py:Tests of ticket 1017 that import Hermes: notice through the real pre_llm_call collector, in-loop notice as request-only last message of select_context (ticket 1070), engine re-arm and SUM through a fake ctx.llm, register(ctx) wiring
 file:./hermes_plugin/lynx_blocks/tests/test_ops_parser.py:Tests of ops_parser: every op, ids lists ranges, aliases, rejected lines per rule, limits, fuzz never raises
 file:./hermes_plugin/lynx_blocks/tests/test_report.py:Test of report.py (ticket 1018): the report of a small session in a temp store shows fill, cache, ops, tree and a successful walk check
 file:./hermes_plugin/lynx_blocks/tests/test_settings.py:Tests for lynx_blocks settings precedence, YAML loading, validation, file reload, and database path independence
@@ -52,6 +56,7 @@ file:./hermes_plugin/lynx_blocks/tests/test_test_setup.py:Checks the pytest setu
 file:./hermes_plugin/lynx_blocks/tests/test_tool_loop_hermes.py:Ticket 1022 end to end against the real Hermes AIAgent: a scripted long single turn (many tool calls, nobody calls context_ops) grows past the cleanup and emergency lines; notices per step, emergency folds inside the loop, fill back below the target; and the Hermes attempt cap that was the root cause
 file:./hermes_plugin/lynx_blocks/tests/test_tree_ops.py:Tests of tree_ops: FLD LOD DRP SUM applied and rejected, group folds, ranges in frontier order, protection, tool pairs, size limits, tree walk, frontier history
 file:./hermes_plugin/lynx_blocks/tests/test_tree_store.py:Tests of tree_store: schema, WAL, block files, append-only guarantees, no content in the database, parallel threads and processes, broken blocks
+file:./hermes_plugin/lynx_blocks/tests/test_watch_ops.py:Test of scripts/watch_ops.py (ticket 1034): --once against a temp store with a few ops rows prints the newest non-REG ops of the latest session, newest first
 file:./hermes_plugin/lynx_blocks/tree_ops.py:Semantics of the context_ops ops on the knowledge tree: apply_ops runs FLD LOD DRP SUM in one transaction with per-op validation and results
 file:./hermes_plugin/lynx_blocks/tree_store.py:Knowledge tree storage: machine-wide SQLite database plus read-only block files, leaf registration, frontier rendering, tree walks
 file:./pytest.ini:
@@ -59,3 +64,4 @@ folder:./scripts:# Various scripts related to the project
 file:./scripts/build_context.py:Basic functionality for building context. Classes Context and FileDirInfo
 file:./scripts/echo_rate.py:Measures the block-ID echo rate of dev Hermes sessions (ticket 1023): assistant rows that contain a block-ID marker in state.db plus "Discarding bare tool-call marker" lines of agent.log
 file:./scripts/outline.py:Prints the structure outline (types, methods, line ranges, summary comments) of source files: javadoc doclet for .java, universal-ctags plus comment extraction for the rest
+file:./scripts/watch_ops.py:Live view of the context ops of one lynx_blocks session (ticket 1034): tails the ops table of the database and refreshes a table of the newest cleanup ops

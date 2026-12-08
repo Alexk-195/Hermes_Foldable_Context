@@ -50,14 +50,28 @@ file:./tickets/done/1025_ticket.md:# Ticket 1025: LLM abstracts for large leaves
 file:./tickets/done/1025_ticket_result.md:# Ticket 1025 Result
 file:./tickets/done/1026_ticket.md:# Ticket 1026: DRP always allowed, u= optional
 file:./tickets/done/1026_ticket_result.md:# Ticket 1026 Result
+file:./tickets/done/1030_ticket.md:# Ticket 1030: Small follow-ups after 1011-1026, done by the dev Hermes itself
+file:./tickets/done/1030_ticket_result.md:# Ticket 1030 Result
 file:./tickets/done/1031_ticket.md:# Ticket 1031: Regression test for echoed IDs after a non-text part (review finding 1)
 file:./tickets/done/1031_ticket_result.md:# Ticket 1031 Result
 file:./tickets/done/1032_ticket.md:# Ticket 1032: Report the size loaded by a LOD op
 file:./tickets/done/1032_ticket_result.md:# Ticket 1032 Result
+file:./tickets/done/1033_ticket.md:# Ticket 1033: Block files directory per database (`<db stem>.blocks/`)
+file:./tickets/done/1033_ticket_result.md:# Ticket 1033 Result
+file:./tickets/done/1034_ticket.md:# Ticket 1034: Script to watch the ops of a session live
+file:./tickets/done/1034_ticket_result.md:# Ticket 1034 Result
+file:./tickets/done/1035_ticket.md:# Ticket 1035: Abstracts and SUM fail with Inkling 2 Small ("the model returned no text")
+file:./tickets/done/1035_ticket_result.md:# Ticket 1035 Result
+file:./tickets/done/1036_ticket.md:# Ticket 1036: Abstracts too long with Inkling 2 Small; some still exhaust 4000 tokens
+file:./tickets/done/1036_ticket_result.md:# Ticket 1036 Result
 file:./tickets/done/1040_ticket.md:# Ticket 1040: Run the dev Hermes on Inkling 2 Small (OpenRouter, provider Prime Intellect, service_tier flex)
 file:./tickets/done/1040_ticket_result.md:# Ticket 1040 Result
 file:./tickets/done/1041_ticket.md:# Ticket 1041: `service_tier: flex` in Hermes (OpenRouter route)
 file:./tickets/done/1041_ticket_result.md:# Ticket 1041 Result
 file:./tickets/done/1042_ticket.md:# Ticket 1042: Switch the dev Hermes to Inkling 2 Small / Prime Intellect / flex
 file:./tickets/done/1042_ticket_result.md:# Ticket 1042 Result
+file:./tickets/done/1050_ticket.md:# Ticket 1050: Settings file needs PyYAML; drop the stdlib YAML fallback parser
+file:./tickets/done/1050_ticket_result.md:# Ticket 1050 Result
+file:./tickets/done/1060_ticket.md:# Ticket 1060: Paper on the lynx_blocks method (LaTeX, PDF)
+file:./tickets/done/1060_ticket_result.md:# Ticket 1060 Result
 

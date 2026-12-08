@@ -1,8 +1,10 @@
 # @file_purpose Fill level and cleanup notice of lynx_blocks: own estimate plus real prompt_tokens, once-per-crossing state in the database, text with the largest foldable blocks
-# @keywords notices headline fill_tokens cleanup_notice cleanup line crossing rearm largest foldable blocks notices table candidates observe check_notice pre_llm_call transform_tool_result CHARS_PER_TOKEN cleanup_fraction
+# @keywords notices CONTEXT ENGINE NOTICE registered headline fill_tokens cleanup_notice cleanup line crossing rearm largest foldable blocks notices table candidates observe check_notice pre_llm_call select_context request-only CHARS_PER_TOKEN cleanup_fraction
 """Fill level and cleanup notice (ticket 1017; parent 1010 decision 6 and "How the plugin works" 4).
 
-Pure Python, no Hermes imports; the hooks that carry the text into the conversation are in :mod:`hooks`.
+Pure Python, no Hermes imports. The text reaches the model outside tool results (ticket 1070): at turn start through the
+``pre_llm_call`` hook of :mod:`hooks` (appended to the user message), inside a tool loop as a request-only message at the
+end of the request, added by ``LynxBlocksEngine.select_context`` (never stored, never a block).
 
 **Fill level** (:func:`fill_tokens`): two sources, combined.
 
@@ -76,24 +78,27 @@ def overhead_tokens(store, session, usage, cpt):
     if not usage or not usage.get("prompt_tokens"):
         return 0
     chars = store.fill_chars(session, usage["op_id"]) if usage.get("op_id") else 0
+    notice = int(usage.get("notice_chars") or 0) // cpt  # the request-only notice of that request is not in the frontier
     if not chars:
         chars = int(usage.get("rendered_size") or 0)
         if not chars:
             return 0
-    return max(0, int(usage["prompt_tokens"]) - chars // cpt)
+    return max(0, int(usage["prompt_tokens"]) - notice - chars // cpt)
 
 
-def fill_tokens(store, session, config, extra_chars=0):
-    """``(tokens, source)`` with source ``real`` or ``own`` (see the module doc), or ``(None, None)`` when nothing is known."""
+def fill_tokens(store, session, config, extra_chars=0, registered=False):
+    """``(tokens, source)`` with source ``real`` or ``own`` (see the module doc), or ``(None, None)`` when nothing is known.
+    ``registered``: the rows ``extra_chars`` stands for are already leaves in the database (ticket 1070: ``select_context``
+    registers them before it asks), so the own estimate has them and only the real figure needs the extra characters."""
     cpt = config.chars_per_token
     usage = store.last_usage(session)
     extra = max(0, int(extra_chars)) // cpt
     if usage and usage.get("prompt_tokens") and usage.get("op_id") == store.latest_op_id(session) and usage.get("op_id") is not None:
-        return int(usage["prompt_tokens"]) + extra, "real"
+        return int(usage["prompt_tokens"]) - int(usage.get("notice_chars") or 0) // cpt + extra, "real"
     chars = store.fill_chars(session)
     if not usage and not chars:
         return None, None
-    return chars // cpt + overhead_tokens(store, session, usage, cpt) + extra, "own"
+    return chars // cpt + overhead_tokens(store, session, usage, cpt) + (0 if registered else extra), "own"
 
 
 def step_tokens(config, window):
@@ -212,11 +217,11 @@ def _short(chars):
 
 
 URGENCY = (
-    "Before you carry on with the task, call the context_ops tool once to tidy up: fold finished work into short stubs "
+    "Call the context_ops tool once now, before you carry on with the task, to tidy up: fold finished work into short stubs "
     "(FLD), summarise (SUM), or drop what is no longer needed (DRP); one call may hold several ops. Then continue.",
-    "REMINDER: the context kept growing after the first notice. Call context_ops now, before the next tool call, and fold "
+    "REMINDER: call context_ops now, before the next tool call; the context kept growing after the first notice. Fold "
     "the largest finished blocks below (FLD) or drop them (DRP). Then continue.",
-    "URGENT: the context is still growing and the cleanup has not happened. Your next call must be context_ops: fold or "
+    "URGENT: your next call must be context_ops; the context is still growing and the cleanup has not happened. Fold or "
     "drop the largest blocks below. Do not read or fetch anything else first.",
 )
 EMERGENCY_WARNING = (
@@ -243,9 +248,10 @@ def build_notice(store, session, config, fill, window, level=None):
     pct = round(100.0 * fill / window, 1) if window else 0
     urgency = URGENCY[min(max(level, 1), len(URGENCY)) - 1]
     title = "context cleanup" if level <= 1 else "context cleanup, reminder %d" % (level - 1)
-    head = ("[SYSTEM NOTICE - %s] Your context is about %g%% full (about %d of %d tokens); the cleanup line is %g%%. %s "
+    head = ("[CONTEXT ENGINE NOTICE - %s | from the lynx_blocks context engine, not from a tool or the user] %s "
+            "Your context is about %g%% full (about %d of %d tokens); the cleanup line is %g%%. "
             "Do not mention this notice to the user."
-            % (title, pct, fill, window, round(config.cleanup_fraction * 100, 2), urgency))
+            % (title, urgency, pct, fill, window, round(config.cleanup_fraction * 100, 2)))
     lines = [head]
     if level > 1 and getattr(config, "emergency_fraction", 0):
         lines.append(EMERGENCY_WARNING % round(config.emergency_fraction * 100, 2))
@@ -260,8 +266,34 @@ def build_notice(store, session, config, fill, window, level=None):
     return "\n".join(lines)
 
 
-def check_notice(store, session, config, place, extra_chars=0, window=None):
+def standing_notice(store, session, config, extra_chars=0, window=None):
+    """The notice to repeat on this request (ticket 1070), or None. A request-only notice is shown again on every request
+    while the newest ``notices`` row is a ``notice`` (given since the fill was last below the line), the fill is still at or
+    above the cleanup line and the model has applied no ``context_ops`` op (author ``main_llm``) since that row was written.
+    Writes nothing: rows are written only by :func:`check_notice` at a new crossing or step. The text is built again
+    (current fill and largest blocks) with the wording level of the row. ``extra_chars`` are rows registered since the last
+    usage row."""
+    if not session or not config.cleanup_fraction:
+        return None
+    last = store.last_notice(session)
+    if not last or last["kind"] != "notice":
+        return None
+    window = window or store.last_window(session)
+    line = line_tokens(config, window)
+    if not line:
+        return None
+    fill, _ = fill_tokens(store, session, config, extra_chars, True)
+    if fill is None or fill < line:
+        return None
+    if store.conn.execute("SELECT 1 FROM ops WHERE session = ? AND author = 'main_llm' AND result = 'applied' "
+                          "AND created_at >= ? LIMIT 1", (session, last["created_at"])).fetchone():
+        return None  # the model has tidied up since this crossing
+    return build_notice(store, session, config, fill, window, max(notices_in_cycle(store, session), 1))
+
+
+def check_notice(store, session, config, place, extra_chars=0, window=None, registered=False):
     """Return and record a notice at/above the cleanup line if this crossing is unnotified; otherwise return ``None``.
+    ``registered``: see :func:`fill_tokens` (the in-loop call of ``select_context``, ticket 1070).
 
     The append is guarded by the last notice ID so concurrent instances cannot
     both notify. ``place`` (``turn_start`` or ``tool_loop``) is logged. Hooks
@@ -273,7 +305,7 @@ def check_notice(store, session, config, place, extra_chars=0, window=None):
     line = line_tokens(config, window)
     if not line:
         return None
-    fill, _ = fill_tokens(store, session, config, extra_chars)
+    fill, _ = fill_tokens(store, session, config, extra_chars, registered)
     if fill is None or fill < line:
         return None
     level = notice_level(fill, line, step_tokens(config, window))

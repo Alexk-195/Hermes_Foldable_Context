@@ -62,6 +62,9 @@ def run_long_turn(store, calls=45):
     def create(**kw):
         n = len(requests) + 1
         sent = [m for m in kw["messages"] if m.get("role") != "system"]
+        if sent[-1].get("role") == "user" and "CONTEXT ENGINE NOTICE" in str(sent[-1].get("content")):
+            assert sent[-2].get("role") == "tool"  # ticket 1070: after the last tool result, never inside one
+            notice_texts.append(sent[-1]["content"])
         tokens = len(json.dumps(kw["messages"], default=str)) // 4
         emergency = sum(1 for o in eng.store().op_log(SID) if o["author"] == "emergency_compress")
         requests.append({"sent": sent, "own": eng.own_tokens(), "emergency_ops": emergency, "tokens": tokens})
@@ -74,13 +77,12 @@ def run_long_turn(store, calls=45):
         out = "R%s " % uuid.uuid4().hex + "z" * RESULT_CHARS
         out = _apply_transform_tool_result_hook(function_name, function_args, out, 1,
                                                 CallIds(session_id=session_id, tool_call_id=tool_call_id))
-        if "SYSTEM NOTICE" in out:
-            notice_texts.append(out[RESULT_CHARS:])
+        assert "NOTICE" not in out and len(out) == len("R" + uuid.uuid4().hex + " ") + RESULT_CHARS  # no notice in a result
         return out
 
     with patch("tools.calls.handle_function_call", side_effect=dispatch):
         result = agent.run_conversation("do the long task")
-    result["notice_texts"] = notice_texts  # what the hook appended to tool results, in order
+    result["notice_texts"] = notice_texts  # the notice messages at the end of requests, in order
     return agent, result, requests
 
 
@@ -147,9 +149,10 @@ def test_notice_wording_gets_more_urgent_inside_a_cycle(loop_env, store, builtin
     # the emergency line is moved up (0.30): a fold just before the third step would end the cycle (notice texts are long since 1024)
     monkeypatch.setenv("LYNX_BLOCKS_EMERGENCY_FRACTION", "0.30")
     agent, result, requests = run_long_turn(store, calls=15)  # grows from 2k to about 13k tokens: steps 1, 2 and 3 (the emergency line)
-    seen = result["notice_texts"]
+    texts = result["notice_texts"]  # the standing notice repeats on every request; one text per wording level here
+    seen = [t for i, t in enumerate(texts) if i == 0 or t.split("|")[0] != texts[i - 1].split("|")[0]]
     assert len(seen) == 3, [t[:120] for t in seen]
-    assert "[SYSTEM NOTICE - context cleanup]" in seen[0] and "REMINDER" not in seen[0]
+    assert "[CONTEXT ENGINE NOTICE - context cleanup" in seen[0] and "REMINDER" not in seen[0]
     assert "reminder 1" in seen[1] and "REMINDER" in seen[1] and "URGENT" not in seen[1]
     assert "reminder 2" in seen[2] and "URGENT" in seen[2] and "folds the oldest blocks itself" in seen[2]
     assert all("Largest foldable blocks" in text for text in seen)

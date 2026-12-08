@@ -68,6 +68,8 @@ tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that inde
    runs at exactly the moment `_maybe_inject_iteration_budget_warning` uses (after the tool returned, before the row is appended and flushed)
    and appends `"\n\n" + notice` to that new result; nothing sent or persisted is touched. `context_ops` results are not extended (they
    report the fill themselves). Both hooks need `plugin.yaml` (`provides_hooks`) and `plugins.enabled: [lynx_blocks]`.
+   (1070) Superseded for the tool loop: the notice is no longer appended to a tool result; `select_context` adds it as a request-only
+   `user` message at the end of the request. `transform_tool_result` keeps only the re-read hint (1024).
    Verified: `pre_llm_call` runs **once per turn**, at turn start in `build_turn_context`
    (`agent/turn_context.py` L1362, F-29RVX), before turn-start compaction. It does not run before the later
    API calls of a tool loop, so the tool-result tail is the only injection point inside a loop. The injected

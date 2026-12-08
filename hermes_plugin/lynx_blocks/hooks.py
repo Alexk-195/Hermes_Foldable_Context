@@ -1,5 +1,5 @@
-# @file_purpose Plugin hooks of lynx_blocks: pre_llm_call (cleanup notice at turn start) and transform_tool_result (notice on the newest tool result in a tool loop)
-# @keywords hooks re-read hint reread_hint pre_llm_call transform_tool_result cleanup notice LynxHooks make_hooks register_hook once per crossing api_content sidecar tool loop newest tool result
+# @file_purpose Plugin hooks of lynx_blocks: pre_llm_call (cleanup notice at turn start) and transform_tool_result (re-read hint only; the in-loop notice moved to select_context, ticket 1070)
+# @keywords hooks re-read hint reread_hint pre_llm_call transform_tool_result cleanup notice LynxHooks make_hooks register_hook once per crossing api_content sidecar tool loop outside tool results
 """Hermes hooks that carry the cleanup notice into the conversation (ticket 1017; parent 1010 decision 6).
 
 Pure Python, no Hermes imports. The hooks are registered by ``register(ctx)`` through the general plugin system; that needs
@@ -9,11 +9,10 @@ from it (:func:`notices.check_notice`), so every instance and process agrees on 
 
 * ``pre_llm_call`` runs once per turn in ``build_turn_context``, before the turn-start compaction. Its returned context is
   appended to the current user message and stored as that row's ``api_content`` sidecar, so later turns replay the same bytes.
-* Inside a tool loop no hook runs before the later API calls, and the engine's ``select_context`` only sees rows that are
-  already persisted (``_flush_session_db_after_tool_progress`` stamps them durable before the next request). The one point
-  where a not yet persisted tool result can still be extended is ``transform_tool_result``: it runs after the tool returned
-  and before the result is appended and flushed, exactly the moment ``_maybe_inject_iteration_budget_warning`` uses. The
-  notice is appended to that result (``"\\n\\n" + notice``); nothing already sent or persisted is touched.
+* Inside a tool loop the notice is **not** a hook any more (ticket 1070): it used to be appended to the newest tool result
+  here, where models read it as part of the tool output (and distrust it). ``LynxBlocksEngine.select_context`` now adds it as
+  a request-only message at the end of the request. ``transform_tool_result`` keeps only the re-read hint of ticket 1024
+  (it is about the file just read, so it belongs to that result).
 """
 import logging
 import threading
@@ -75,26 +74,17 @@ class LynxHooks:
         return clean if clean and clean != response_text else None
 
     def transform_tool_result(self, tool_name=None, result=None, session_id=None, args=None, **kwargs):
-        """Tool loop: the result with the re-read hint (ticket 1024: a file whose earlier read is folded) and the cleanup notice
-        appended, or None (leave unchanged)."""
+        """Tool loop: the result with the re-read hint (ticket 1024: a file whose earlier read is folded) appended, or None
+        (leave unchanged). The cleanup notice is not added here (ticket 1070)."""
         if tool_name == TOOL_NAME or not isinstance(result, str):  # context_ops reports the fill level itself
             return None
-        extra = []
         try:
             self.config.refresh()
             hint = headlines.reread_hint(self.store(), session_id, tool_name, args) if session_id else ""
-            if hint:
-                extra.append(hint)
         except Exception:
             log.warning("re-read hint failed", exc_info=True)
-        try:
-            text = notices.check_notice(self.store(), session_id, self.config, "tool_loop",
-                                        extra_chars=len(result) + sum(len(e) for e in extra))
-            if text:
-                extra.append(text)
-        except Exception:
-            log.warning("cleanup notice in the tool loop failed", exc_info=True)
-        return result + "\n\n" + "\n\n".join(extra) if extra else None
+            return None
+        return result + "\n\n" + hint if hint else None
 
 
 def make_hooks(config=None, db_path=None):

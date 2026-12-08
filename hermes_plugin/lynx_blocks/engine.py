@@ -1,5 +1,5 @@
 # @file_purpose LynxBlocksEngine: Hermes ContextEngine that renders the knowledge tree into each request, serves the context_ops tool and logs usage
-# @keywords LynxBlocksEngine ContextEngine lynx_blocks select_context get_tool_schemas handle_tool_call update_from_response clone_for_agent bind_session_state on_session_start thread local Store read cache MAX op_id real user message
+# @keywords _append_loop_notice request-only notice LynxBlocksEngine ContextEngine lynx_blocks select_context get_tool_schemas handle_tool_call update_from_response clone_for_agent bind_session_state on_session_start thread local Store read cache MAX op_id real user message
 """Hermes context engine of the lynx_blocks plugin (ticket 1015; parent 1010).
 
 Implements select_context (register rows as leaf blocks, render the frontier), the ``context_ops`` tool with the
@@ -8,7 +8,8 @@ the compaction paths of ticket 1016: ``should_compress`` / ``should_compress_inf
 the emergency line), ``should_compress_preflight`` (stored rows differ from the frontier) and ``compress()`` (durable
 commit, emergency ladder; see :mod:`compaction`), ``update_model``, ``has_content_to_compress``. Ticket 1017 added the real
 SUM call (``ctx.llm``, see :meth:`LynxBlocksEngine.llm_handle`) and the re-arming of the cleanup notice
-(:mod:`notices`); the notices themselves travel through the hooks of :mod:`hooks`.
+(:mod:`notices`); the turn-start notice travels through the ``pre_llm_call`` hook of :mod:`hooks`, the in-loop notice is added by
+:meth:`LynxBlocksEngine.select_context` as a request-only message (ticket 1070).
 
 How the engine learns that Hermes accepted a commit: after ``_commit_compaction`` succeeded Hermes calls
 ``on_session_start(session, boundary_reason="compression", old_session_id=...)`` on the engine
@@ -114,6 +115,7 @@ class LynxBlocksEngine(ContextEngine):
         self._local = threading.local()
         self._known: Dict[str, int] = {}  # message_uid -> block: cache of registrations (of ``session_id``)
         self._last_rendered_size = 0
+        self._last_notice_chars = 0
         self._lock = threading.Lock()
         self._pending: Optional[_Pending] = None  # last compress() result, until Hermes confirms it
         self._ticket = None  # the list should_compress_preflight() said yes to, until compress() or the next request
@@ -235,6 +237,7 @@ class LynxBlocksEngine(ContextEngine):
         :func:`message_blocks.build_request`). None (request unchanged) without a session or conversation rows."""
         self._refresh_config()
         self._ticket = None  # a request was built: a pending preflight ticket is stale
+        self._last_notice_chars = 0
         if not self.session_id or not conversation_messages:
             return None
         self._fold_in_loop(conversation_messages)
@@ -244,7 +247,39 @@ class LynxBlocksEngine(ContextEngine):
         self._kick_abstracts()
         if out is not None:
             self._last_rendered_size = sum(len(message_blocks.content_text(m.get("content"))) for m in out)
+            out = self._append_loop_notice(out, conversation_messages)
         return out
+
+    def _append_loop_notice(self, out, conversation_messages):
+        """Tool loop (the request ends with tool results): the cleanup notice as a request-only message after the last tool
+        result (ticket 1070). Role ``user``: Hermes puts no ``system`` row in the middle of a conversation (its own notes ride
+        a tool result or a user row; ``_drop_thinking_only_and_merge_users`` and the Anthropic adapter fold ``tool`` + ``user``
+        into one turn). Never stored, never a block. The
+        text of the new tool rows counts as added since the last request (they are registered already).
+
+        The notice is shown again on every request while the fill is above the cleanup line and no ``context_ops`` op was
+        applied since the crossing (:func:`notices.standing_notice`; the model ignored notices it saw once, 1060 run). It is
+        always the last message and never stored, so the cached prefix is the same on every request; a ``notices`` row is
+        written only at a new crossing or step (:func:`notices.check_notice`), which also changes the wording. The size is
+        remembered for the usage row, so the fill and overhead figures leave it out. Never raises."""
+        if not out or out[-1].get("role") != "tool" or conversation_messages[-1].get("role") != "tool":
+            return out
+        try:
+            new = 0
+            for m in reversed(conversation_messages):
+                if m.get("role") != "tool":
+                    break
+                new += len(message_blocks.content_text(m.get("content")))
+            text = (notices.check_notice(self.store(), self.session_id, self.config, "tool_loop", extra_chars=new,
+                                         registered=True)
+                    or notices.standing_notice(self.store(), self.session_id, self.config, extra_chars=new))
+        except Exception:
+            log.warning("cleanup notice in the tool loop failed", exc_info=True)
+            return out
+        if not text:
+            return out
+        self._last_notice_chars = len(text)
+        return out + [{"role": "user", "content": text}]
 
     def _fold_in_loop(self, conversation_messages) -> int:
         """Above the emergency line fold unprotected blocks before this request is built (ticket 1022; see
@@ -423,7 +458,7 @@ class LynxBlocksEngine(ContextEngine):
             store.log_usage(self.session_id, store.usage_count(self.session_id) + 1, self.last_prompt_tokens,
                             usage.get("cache_read_tokens") or 0, usage.get("cache_write_tokens") or 0,
                             self._last_rendered_size, window_tokens=self.context_length or None,
-                            op_id=store.latest_op_id(self.session_id))
+                            op_id=store.latest_op_id(self.session_id), notice_chars=self._last_notice_chars)
         except Exception:  # logging must never break a turn
             log.warning("could not write the usage row", exc_info=True)
             return

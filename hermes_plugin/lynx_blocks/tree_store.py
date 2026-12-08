@@ -145,7 +145,9 @@ CREATE TABLE IF NOT EXISTS notices (
 CREATE INDEX IF NOT EXISTS notices_session ON notices (session, id);
 """
 # columns added to ``usage`` after the first release (ticket 1017); ``_init_schema`` adds them to an older database
-USAGE_COLUMNS = (("window_tokens", "INTEGER"), ("op_id", "INTEGER"), ("source", "TEXT NOT NULL DEFAULT 'main'"))
+# ``notice_chars`` (ticket 1070): characters of the request-only cleanup notice that request carried (not in the frontier)
+USAGE_COLUMNS = (("window_tokens", "INTEGER"), ("op_id", "INTEGER"), ("source", "TEXT NOT NULL DEFAULT 'main'"),
+                 ("notice_chars", "INTEGER"))
 # column added to ``notices`` (ticket 1022): the notice step reached (NULL in older rows: 1 for ``notice``, 0 for ``rearm``)
 NOTICE_COLUMNS = (("step", "INTEGER"),)
 # columns added to ``edges`` (ticket 1020): the line range of a partial ``loaded_from`` edge (NULL = the whole block);
@@ -677,16 +679,17 @@ class Store:
     # ------------------------------------------------------------------ logs
 
     def log_usage(self, session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, rendered_size,
-                  window_tokens=None, op_id=None, source="main"):
+                  window_tokens=None, op_id=None, source="main", notice_chars=0):
         """Append one per-API-call metrics row. ``source``: ``main`` (a request of the agent) or ``sum`` (the
         SUMMARIZE call; its ``prompt_tokens`` are the input tokens). ``window_tokens``: context window of the model;
-        ``op_id``: newest op of the session when the row was written (the frontier the request was built from)."""
+        ``op_id``: newest op of the session when the row was written (the frontier the request was built from);
+        ``notice_chars``: size of the request-only notice that was appended to the request (ticket 1070)."""
         with self.transaction() as tx:
             tx.conn.execute(
                 "INSERT INTO usage (session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, "
-                "rendered_size, created_at, window_tokens, op_id, source) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "rendered_size, created_at, window_tokens, op_id, source, notice_chars) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, rendered_size, time.time(),
-                 window_tokens, op_id, source))
+                 window_tokens, op_id, source, notice_chars or 0))
 
     def last_usage(self, session):
         """The newest ``usage`` row of a request of the agent (not a SUM call) as a dict, or None."""
