@@ -387,6 +387,10 @@ and context size over the run.
 | 1019 | Config file for lynx_blocks settings | - |
 | 1020 | LOD of large blocks: no per-call limit, only the cleanup line; partial LOD | 1019 |
 | 1021 | Rejection messages for protected blocks name the rule and the way out | 1020 |
+| 1022 | Emergency brake inside a tool loop and repeated cleanup notices | 1018 |
+| 1023 | Block ID rendering that the model does not imitate | 1018 |
+| 1024 | Emergency folds as summaries; headlines for leaves; LOD instead of re-reading | 1018, 1022 |
+| 1025 | LLM abstracts for large leaves as abstract_of blocks | 1024 |
 
 ## Acceptance Criteria
 - [ ] Plugin loads in Hermes with `context.engine: lynx_blocks`; IDs are rendered from the first request
@@ -442,4 +446,4 @@ and context size over the run.
 - Blocks: none
 - Blocked by: none
 - Related: 1000 (idea and decisions), 1001 (harness survey), 1002 (Hermes compaction), 1003 (opencode compaction),
-  sub-tickets 1011-1021
+  sub-tickets 1011-1025
