@@ -16,9 +16,9 @@ Sub-ticket of 1010. Parser and syntax validation for the string argument of the 
   pure.
 
 ## Acceptance Criteria
-- [ ] Tests for every op with single IDs, lists and ranges, aliases, and at least one rejected line per rule
-- [ ] Parser never raises on any input string (fuzz test), only returns errors
-- [ ] No import from Hermes
+- [x] Tests for every op with single IDs, lists and ranges, aliases, and at least one rejected line per rule
+- [x] Parser never raises on any input string (fuzz test), only returns errors
+- [x] No import from Hermes
 
 ## Related Tickets
 - Blocks: 1014
