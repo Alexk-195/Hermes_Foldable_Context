@@ -1,5 +1,5 @@
 # @file_purpose The real SUM summariser: prompt, call through ctx.llm.complete with timeout, usage row; failure raises so the op is rejected
-# @keywords abstract build_abstract_messages ABSTRACT_SYSTEM_PROMPT LlmSummariser build_messages SUM_SYSTEM_PROMPT summariser ctx.llm complete PluginLlm timeout sum_model sum_max_tokens usage source sum decisions file paths error messages open points
+# @keywords abstract build_abstract_messages ABSTRACT_SYSTEM_PROMPT LlmSummariser build_messages SUM_SYSTEM_PROMPT summariser ctx.llm complete PluginLlm timeout sum_model sum_max_tokens usage source sum decisions file paths error messages open points finish_reason length budget reasoning
 """SUMMARIZE through ``ctx.llm.complete`` (ticket 1017; parent 1010 "SUMMARIZE in detail").
 
 Pure Python, no Hermes imports: ``llm`` is any object with ``complete(messages, *, model, provider, max_tokens, timeout,
@@ -70,6 +70,25 @@ def build_abstract_messages(text):
             {"role": "user", "content": "Block (%d characters):\n\n%s\n\nWrite the abstract now." % (len(text), text)}]
 
 
+def _finish_reason(result):
+    """Best effort: the host's ``finish_reason`` of a result, if it exposes one (``ctx.llm.complete`` does not today)."""
+    reason = getattr(result, "finish_reason", None)
+    if reason is None:
+        audit = getattr(result, "audit", None)
+        if isinstance(audit, dict):
+            reason = audit.get("finish_reason")
+    return reason
+
+
+def _no_text_message(result, max_tokens):
+    """The failure message for an empty answer; names an exhausted budget explicitly (ticket 1035)."""
+    reason = _finish_reason(result)
+    if str(reason or "").strip().lower() == "length":
+        return ("the model returned no text (finish_reason=length: the %d-token budget was used up, probably by "
+                "reasoning; raise abstract.max_tokens / sum.max_tokens)" % max_tokens)
+    return "the model returned no text (budget %d tokens; a reasoning model may have used it up)" % max_tokens
+
+
 class LlmSummariser:
     """Callable for SUM. ``llm``: object with ``complete`` or a zero-argument callable returning one (resolved at call
     time, so a late-bound host handle works). ``on_usage(result, input_chars, seconds)`` records the usage row."""
@@ -124,5 +143,5 @@ class LlmSummariser:
                 log.warning("could not record the usage row of %s", purpose, exc_info=True)
         text = getattr(result, "text", None)
         if not isinstance(text, str) or not text.strip():
-            raise ValueError("the model returned no text")
+            raise ValueError(_no_text_message(result, self.max_tokens))
         return text.strip()

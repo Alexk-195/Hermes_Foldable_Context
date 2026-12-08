@@ -34,10 +34,10 @@ DEFAULTS: dict[str, Any] = {
     "protect_pairs": 3,
     "chars_per_token": 4,
     "id_style": "tools_only",
-    "sum": {"model": "", "provider": "", "timeout": 120.0, "max_tokens": 2000, "stub": False},
+    "sum": {"model": "", "provider": "", "timeout": 120.0, "max_tokens": 8000, "stub": False},
     "emergency": {"summaries": True, "time_budget": 90.0, "loop_budget": 30.0, "chunk_tokens": 30000, "parallel": 3,
                   "keep_task": True},
-    "abstract": {"enabled": True, "min_chars": 5000, "model": "", "provider": "", "timeout": 60.0, "max_tokens": 500,
+    "abstract": {"enabled": True, "min_chars": 5000, "model": "", "provider": "", "timeout": 60.0, "max_tokens": 4000,
                  "parallel": 2},
     "ops": {"max_ops": 50, "max_ids": 200, "target_text": 500, "max_text": 1500},
 }

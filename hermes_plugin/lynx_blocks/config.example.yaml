@@ -14,7 +14,7 @@ sum: # model request settings
   model: "" # SUM model; empty uses the main model
   provider: "" # SUM provider; empty uses the main provider
   timeout: 120 # SUM call timeout in seconds
-  max_tokens: 2000 # maximum generated SUM tokens
+  max_tokens: 8000 # maximum SUM tokens, reasoning included; sized for reasoning models (e.g. Inkling 2 Small, mandatory reasoning): the answer budget must fit reasoning plus text, or the model returns no text (ticket 1035)
   stub: false # use the development-only placeholder summariser
 emergency: # emergency folds (ticket 1024): sections become summaries written by the SUM model, headline stubs as fallback
   summaries: true # false = headline stubs only, no model call
@@ -29,7 +29,7 @@ abstract: # abstracts of large leaves (ticket 1025): written in the background b
   model: "" # abstract model; empty uses the main model (an override needs allow_model_override)
   provider: "" # abstract provider; empty uses the main provider
   timeout: 60 # abstract call timeout in seconds
-  max_tokens: 500 # maximum generated abstract tokens
+  max_tokens: 4000 # maximum abstract tokens, reasoning included; sized for reasoning models (e.g. Inkling 2 Small, mandatory reasoning): the answer budget must fit reasoning plus text, or the model returns no text (ticket 1035)
   parallel: 2 # abstract calls at the same time
 ops: # context_ops parser limits
   max_ops: 50 # operations accepted per context_ops call

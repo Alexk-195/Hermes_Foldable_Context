@@ -39,7 +39,7 @@ def test_example_file_documents_every_setting_and_loads(tmp_path, monkeypatch):
     assert (config.cleanup_fraction, config.emergency_fraction, config.emergency_target) == (0.65, 0.90, 0.50)
     assert (config.keep_users, config.keep_pairs, config.chars_per_token) == (2, 3, 4)
     assert (config.sum_model, config.sum_provider, config.sum_timeout, config.sum_max_tokens, config.sum_stub) == (
-        "", "", 120.0, 2000, False)
+        "", "", 120.0, 8000, False)
     assert config.limits.max_ops == 50
     assert config.limits.max_ids == 200
     assert config.limits.target_text == 500

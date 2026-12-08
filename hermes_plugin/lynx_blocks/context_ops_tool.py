@@ -114,7 +114,7 @@ class EngineConfig:
       (fill level, notices, ``context_ops`` report; the emergency ladder of ``compress()`` keeps its own 4);
     * ``sum_model`` / ``sum_provider`` (``LYNX_BLOCKS_SUM_MODEL`` / ``_PROVIDER``): model of the SUM call, default the main
       model (an override needs ``plugins.entries.lynx_blocks.llm.allow_model_override: true`` in ``config.yaml``);
-      ``sum_timeout`` seconds (``LYNX_BLOCKS_SUM_TIMEOUT``, default 120) and ``sum_max_tokens`` (``LYNX_BLOCKS_SUM_MAX_TOKENS``, 2000).
+      ``sum_timeout`` seconds (``LYNX_BLOCKS_SUM_TIMEOUT``, default 120) and ``sum_max_tokens`` (``LYNX_BLOCKS_SUM_MAX_TOKENS``, 8000).
     """
 
     keep_users: int = DEFAULTS["protect_users"]

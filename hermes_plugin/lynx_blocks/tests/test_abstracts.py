@@ -1,5 +1,5 @@
 # @file_purpose Tests of ticket 1025: abstracts of large leaves (abstract block, abstract_of edge) made by a background worker, never blocking, failure paths, shutdown, use in headlines, stubs and emergency summaries, settings
-# @keywords test_abstracts AbstractWorker add_abstract pending_abstracts abstract_of kind abstract usage source abstract wait_idle stop schema_widen headline_stub summary_input min_chars background write lock failure retry shutdown
+# @keywords test_abstracts AbstractWorker add_abstract pending_abstracts abstract_of kind abstract usage source abstract wait_idle stop schema_widen headline_stub summary_input min_chars background write lock failure retry shutdown finish_reason length budget
 import sqlite3
 import threading
 import time
@@ -310,3 +310,41 @@ def test_summariser_abstract_call_uses_its_own_purpose_and_logs_usage():
     assert "characters omitted" in messages[1]["content"] and usage and usage[0] < 70000
     with pytest.raises(ValueError):
         LlmSummariser(types.SimpleNamespace(complete=lambda m, **k: types.SimpleNamespace(text="  ", usage=None))).abstract("x")
+
+
+def test_empty_answer_with_finish_reason_length_names_the_exhausted_budget():
+    from summariser import LlmSummariser
+    calls = []
+
+    class Llm:
+        def complete(self, messages, **kw):
+            calls.append(kw)
+            if len(calls) == 1:  # reasoning used the whole budget, no answer text left
+                return types.SimpleNamespace(text="", finish_reason="length", usage=None)
+            return types.SimpleNamespace(text="abstract ok", finish_reason="stop", usage=None)
+
+    s = LlmSummariser(Llm(), timeout=5, max_tokens=4000)
+    with pytest.raises(ValueError) as exc:
+        s.abstract("some text")
+    message = str(exc.value)
+    assert "the model returned no text" in message
+    assert "finish_reason=length" in message and "4000" in message
+    assert s.abstract("some text") == "abstract ok"  # the next try can succeed
+
+
+def test_empty_answer_with_finish_reason_length_in_audit_dict_is_named_too():
+    from summariser import LlmSummariser
+    llm = types.SimpleNamespace(complete=lambda m, **k: types.SimpleNamespace(
+        text="", audit={"finish_reason": "length"}, usage=None))
+    with pytest.raises(ValueError) as exc:
+        LlmSummariser(llm, timeout=5, max_tokens=123)(["bg"], ["target"], None)
+    assert "finish_reason=length" in str(exc.value) and "123" in str(exc.value)
+
+
+def test_empty_answer_without_finish_reason_names_the_budget():
+    from summariser import LlmSummariser
+    llm = types.SimpleNamespace(complete=lambda m, **k: types.SimpleNamespace(text="", usage=None))
+    with pytest.raises(ValueError) as exc:
+        LlmSummariser(llm, timeout=5, max_tokens=100).abstract("x")
+    assert str(exc.value).startswith("the model returned no text (budget ")
+    assert "finish_reason" not in str(exc.value)

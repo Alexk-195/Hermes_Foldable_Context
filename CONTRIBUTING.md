@@ -92,7 +92,7 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `sum.model` | `LYNX_BLOCKS_SUM_MODEL` | main model | Model used for `SUM`; an override requires `allow_model_override`. |
 | `sum.provider` | `LYNX_BLOCKS_SUM_PROVIDER` | main provider | Provider used for `SUM`. |
 | `sum.timeout` | `LYNX_BLOCKS_SUM_TIMEOUT` | `120` seconds | `SUM` call timeout. |
-| `sum.max_tokens` | `LYNX_BLOCKS_SUM_MAX_TOKENS` | `2000` | Maximum `SUM` output tokens. |
+| `sum.max_tokens` | `LYNX_BLOCKS_SUM_MAX_TOKENS` | `8000` | Maximum `SUM` output tokens (reasoning included; sized for mandatory-reasoning models, ticket 1035). |
 | `sum.stub` | `LYNX_BLOCKS_SUM_STUB` | `false` | Use the development placeholder summariser. |
 | `emergency.summaries` | `LYNX_BLOCKS_EMERGENCY_SUMMARIES` | `true` | Emergency folds are summaries written by the `sum` model; `false` = headline stubs only. |
 | `emergency.time_budget` | `LYNX_BLOCKS_EMERGENCY_TIME_BUDGET` | `90` seconds | All summary calls of one `compress()` (also capped at 80 % of Hermes' `compression.context_timeout_seconds`); sections without a summary get headline stubs. |
@@ -105,7 +105,7 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `abstract.model` | `LYNX_BLOCKS_ABSTRACT_MODEL` | main model | Model of the abstract calls; an override requires `allow_model_override`. |
 | `abstract.provider` | `LYNX_BLOCKS_ABSTRACT_PROVIDER` | main provider | Provider of the abstract calls. |
 | `abstract.timeout` | `LYNX_BLOCKS_ABSTRACT_TIMEOUT` | `60` seconds | Abstract call timeout. |
-| `abstract.max_tokens` | `LYNX_BLOCKS_ABSTRACT_MAX_TOKENS` | `500` | Maximum abstract output tokens. |
+| `abstract.max_tokens` | `LYNX_BLOCKS_ABSTRACT_MAX_TOKENS` | `4000` | Maximum abstract output tokens (reasoning included; sized for mandatory-reasoning models, ticket 1035). |
 | `abstract.parallel` | `LYNX_BLOCKS_ABSTRACT_PARALLEL` | `2` | Abstract calls at the same time. |
 | `ops.max_ops` | — | `50` | Operations accepted per `context_ops` call. |
 | `ops.max_ids` | — | `200` | IDs or ranges accepted per field. |
