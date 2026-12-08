@@ -15,6 +15,6 @@ loaded. The `ops` row only has `fill_before`/`fill_after`, and the tool result l
 - Tests for full LOD, partial LOD, several IDs in one LOD, and a rejected LOD (no size).
 
 ## Acceptance Criteria
-- [ ] Result line and `ops.parsed` carry the loaded size
-- [ ] Report shows it
-- [ ] Tests green in both suites
+- [x] Result line and `ops.parsed` carry the loaded size
+- [x] Report shows it
+- [x] Tests green in both suites
