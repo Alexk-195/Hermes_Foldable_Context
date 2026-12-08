@@ -10,6 +10,7 @@ repo with the `lynx_blocks` plugin active. That doubles as a live run of the plu
 | 1032 | Report the size loaded by a LOD op |
 | 1033 | Block files directory per database (`<db stem>.blocks/`) |
 | 1034 | Script to watch the ops of a session live |
+| 1035 | Abstracts and SUM fail with Inkling 2 Small ("the model returned no text") |
 
 ## Rules for all sub-tickets
 
