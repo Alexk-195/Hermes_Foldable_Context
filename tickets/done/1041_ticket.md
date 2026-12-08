@@ -51,7 +51,7 @@ for other providers or tiers.
 - `provider_routing.allow_fallbacks` (not needed: flex on the cheapest endpoint has no fallback anyway).
 
 ## Acceptance Criteria
-- [ ] `agent.service_tier: flex` + provider `openrouter` -> top-level `service_tier: "flex"` on every request
-- [ ] Other providers never receive `flex`; priority/ultrafast behaviour unchanged (existing tests green)
-- [ ] Served tier recorded; capacity error retried
-- [ ] Docs and tests updated; relevant Hermes tests green; committed on `lynx-blocks`
+- [x] `agent.service_tier: flex` + provider `openrouter` -> top-level `service_tier: "flex"` on every request
+- [x] Other providers never receive `flex`; priority/ultrafast behaviour unchanged (existing tests green)
+- [x] Served tier recorded; capacity error retried
+- [x] Docs and tests updated; relevant Hermes tests green; committed on `lynx-blocks`
