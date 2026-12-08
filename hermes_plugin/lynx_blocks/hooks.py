@@ -1,5 +1,5 @@
 # @file_purpose Plugin hooks of lynx_blocks: pre_llm_call (cleanup notice at turn start) and transform_tool_result (notice on the newest tool result in a tool loop)
-# @keywords hooks pre_llm_call transform_tool_result cleanup notice LynxHooks make_hooks register_hook once per crossing api_content sidecar tool loop newest tool result
+# @keywords hooks re-read hint reread_hint pre_llm_call transform_tool_result cleanup notice LynxHooks make_hooks register_hook once per crossing api_content sidecar tool loop newest tool result
 """Hermes hooks that carry the cleanup notice into the conversation (ticket 1017; parent 1010 decision 6).
 
 Pure Python, no Hermes imports. The hooks are registered by ``register(ctx)`` through the general plugin system; that needs
@@ -20,10 +20,11 @@ import threading
 from pathlib import Path
 
 try:
-    from . import notices
+    from . import headlines, notices
     from .context_ops_tool import TOOL_NAME, EngineConfig
     from .tree_store import Store, db_path_from_env
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
+    import headlines
     import notices
     from context_ops_tool import TOOL_NAME, EngineConfig
     from tree_store import Store, db_path_from_env
@@ -61,17 +62,27 @@ class LynxHooks:
             return None
         return {"context": text} if text else None
 
-    def transform_tool_result(self, tool_name=None, result=None, session_id=None, **kwargs):
-        """Tool loop: the result with the notice appended, or None (leave unchanged)."""
+    def transform_tool_result(self, tool_name=None, result=None, session_id=None, args=None, **kwargs):
+        """Tool loop: the result with the re-read hint (ticket 1024: a file whose earlier read is folded) and the cleanup notice
+        appended, or None (leave unchanged)."""
         if tool_name == TOOL_NAME or not isinstance(result, str):  # context_ops reports the fill level itself
             return None
+        extra = []
         try:
             self.config.refresh()
-            text = notices.check_notice(self.store(), session_id, self.config, "tool_loop", extra_chars=len(result))
+            hint = headlines.reread_hint(self.store(), session_id, tool_name, args) if session_id else ""
+            if hint:
+                extra.append(hint)
+        except Exception:
+            log.warning("re-read hint failed", exc_info=True)
+        try:
+            text = notices.check_notice(self.store(), session_id, self.config, "tool_loop",
+                                        extra_chars=len(result) + sum(len(e) for e in extra))
+            if text:
+                extra.append(text)
         except Exception:
             log.warning("cleanup notice in the tool loop failed", exc_info=True)
-            return None
-        return result + "\n\n" + text if text else None
+        return result + "\n\n" + "\n\n".join(extra) if extra else None
 
 
 def make_hooks(config=None, db_path=None):

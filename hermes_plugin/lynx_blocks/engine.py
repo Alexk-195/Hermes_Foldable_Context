@@ -32,15 +32,16 @@ from typing import Any, Dict, List, Optional
 from agent.context_engine import ContextEngine
 
 try:
-    from . import compaction, message_blocks, notices
-    from .context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops
+    from . import compaction, emergency, message_blocks, notices
+    from .context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops, stub_summariser
     from .summariser import LlmSummariser
     from .tree_store import Store, db_path_from_env
 except ImportError:  # loaded by file path without a package (see __init__.py)
     import compaction
+    import emergency
     import message_blocks
     import notices
-    from context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops
+    from context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops, stub_summariser
     from summariser import LlmSummariser
     from tree_store import Store, db_path_from_env
 
@@ -65,6 +66,17 @@ def hermes_estimate(messages):
         return int(estimate_messages_tokens_rough(messages))
     except Exception:
         return compaction.default_estimate(messages)
+
+
+def hermes_time_limit():
+    """Seconds Hermes lets a ``compress()`` run without progress (``compression.context_timeout_seconds``, raised to the aux
+    compression timeout; 0 = the host sets no limit) or None when it cannot be read (no Hermes, tests)."""
+    try:
+        from agent.conversation_compression_deadline import resolve_context_compression_timeouts
+        idle, _ceiling = resolve_context_compression_timeouts()
+        return float(idle)
+    except Exception:
+        return None
 
 
 @dataclass
@@ -240,10 +252,12 @@ class LynxBlocksEngine(ContextEngine):
             return 0
         try:
             window = self.context_length or 0
+            summaries = self._emergency_summaries(self.config.emergency_loop_budget)
             made = compaction.fold_for_request(
                 self.store(), self.session_id, conversation_messages, config=self.config, is_real_user=self._real_user,
                 known=self._known, estimate=hermes_estimate, line_tokens=line, overhead_tokens=self._overhead_tokens(),
-                target_tokens=int(window * self.config.emergency_target) if window else 0)
+                target_tokens=int(window * self.config.emergency_target) if window else 0, summaries=summaries)
+            self._record_emergency(summaries)
         except Exception:
             log.warning("emergency fold before the request failed", exc_info=True)
             return 0
@@ -284,6 +298,48 @@ class LynxBlocksEngine(ContextEngine):
         return LlmSummariser(self.llm_handle, model=self.config.sum_model, provider=self.config.sum_provider,
                              timeout=self.config.sum_timeout, max_tokens=self.config.sum_max_tokens,
                              on_usage=lambda result, chars: self._record_sum_usage(session, result, chars))
+
+    # ------------------------------------------------------------------ emergency summaries (ticket 1024)
+
+    def _emergency_summaries(self, budget, hermes_limit=None):
+        """The summary service of one emergency pass: :class:`emergency.Summaries` with the SUM summariser (the injected one, the
+        development stub, or the ``ctx.llm`` call), the time ``budget`` in seconds (capped at 80 % of Hermes' own limit for
+        ``compress()`` when ``hermes_limit`` is given) and the chunk size (``emergency.chunk_tokens``, at most 40 % of the window).
+        Without summaries enabled, a budget, or a model the folds get headline stubs. Usage rows are written by
+        :meth:`_record_emergency`."""
+        cpt = self.config.chars_per_token
+        window = self.context_length or 0
+        tokens = self.config.emergency_chunk_tokens
+        if window:
+            tokens = min(tokens, int(window * 0.4))
+        if hermes_limit:
+            budget = min(budget, 0.8 * hermes_limit)
+        usage = []
+        summariser = None
+        if self.config.emergency_summaries and budget > 0:
+            if self.summariser is not None:
+                summariser = self.summariser
+            elif self.config.sum_stub:
+                summariser = stub_summariser
+            elif self.llm_handle() is not None:
+                summariser = LlmSummariser(self.llm_handle, model=self.config.sum_model, provider=self.config.sum_provider,
+                                           timeout=self.config.sum_timeout, max_tokens=self.config.sum_max_tokens,
+                                           on_usage=lambda result, chars: usage.append((result, chars)))
+            else:
+                log.debug("emergency folds: no ctx.llm available, headline stubs only")
+        out = emergency.Summaries(summariser, budget if summariser else 0, tokens * cpt, self.config.emergency_parallel)
+        out.usage = usage
+        return out
+
+    def _record_emergency(self, summaries):
+        """Write the usage rows of the summary calls and log what the pass produced (never raises)."""
+        try:
+            for result, chars in getattr(summaries, "usage", []):
+                self._record_sum_usage(self.session_id, result, chars)
+            if any(summaries.stats.values()):
+                log.info("emergency folds: %s", summaries.stats)
+        except Exception:
+            log.warning("could not record the emergency summary usage", exc_info=True)
 
     # ------------------------------------------------------------------ tool
 
@@ -435,11 +491,13 @@ class LynxBlocksEngine(ContextEngine):
         window = self.context_length or 0
         try:
             store = self.store()
+            summaries = self._emergency_summaries(self.config.emergency_budget, hermes_time_limit())
             outcome = compaction.compress_rows(
                 store, session, messages, config=self.config, is_real_user=self._real_user, known=self._known,
                 estimate=hermes_estimate, line_tokens=self.emergency_line(), overhead_tokens=self._overhead_tokens(),
                 target_tokens=int(window * self.config.emergency_target) if window else 0,
-                must_shrink=bypass_cooldown, to_target=force)
+                must_shrink=bypass_cooldown, to_target=force, summaries=summaries)
+            self._record_emergency(summaries)
         except Exception:
             log.exception("compress() failed; the stored list stays as it is")
             return messages

@@ -63,7 +63,7 @@ def big(session, n=8):
 def test_schema_is_short_and_names_the_codes():
     desc = TOOL_SCHEMA["description"]
     assert TOOL_SCHEMA["name"] == "context_ops" and TOOL_SCHEMA["parameters"]["required"] == ["ops"]
-    assert len(desc) < 1350
+    assert len(desc) < 1450
     for word in ("B-x:<from>-<to>", "replace=", "cleanup line", "FLD", "LOD", "DRP", "SUM", "..", "u=", "optional", "Protection"):
         assert word in desc
 

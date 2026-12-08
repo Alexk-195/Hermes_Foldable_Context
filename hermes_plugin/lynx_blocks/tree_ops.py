@@ -35,10 +35,11 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 try:
-    from . import block_id
+    from . import block_id, headlines
     from .ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SumOp
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import block_id
+    import headlines
     from ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SumOp
 
 
@@ -284,7 +285,25 @@ class _Call:
             if op.u is not None:
                 self.tx.add_edge(b, op.u, "authorised_by", 0, op_id)
         self.replace_in_frontier(ids, None)
-        return None, None, ""
+        return None, None, self.hidden_note(ids, op.u is not None)
+
+    HIDDEN_LISTED = 12  # headlines listed per dropped stub
+
+    def hidden_note(self, ids, authorised):
+        """What a DRP of stubs hides (ticket 1024): per dropped inner node the headlines of its children, so the model sees
+        which facts it drops with it. ``""`` when no dropped block is an inner node."""
+        notes = []
+        for b in ids:
+            kids = self.store.children(b)
+            if not kids:
+                continue
+            shown = headlines.list_headlines(self.store, kids)
+            lines = ["%s: %s" % (_name(k), h) for k, h in shown[:self.HIDDEN_LISTED]]
+            more = len(shown) - len(lines)
+            way = "not loadable (u=)" if authorised else "still loadable with LOD %s" % _name(b)
+            notes.append("%s was a stub of %d blocks and hid: %s%s; %s" % (
+                _name(b), len(kids), " | ".join(lines), " | ... and %d more" % more if more > 0 else "", way))
+        return "; ".join(notes)
 
     # ---------------------------------------------------------------- LOD
 

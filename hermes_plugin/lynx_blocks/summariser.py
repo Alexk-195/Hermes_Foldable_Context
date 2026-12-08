@@ -69,10 +69,13 @@ class LlmSummariser:
             raise RuntimeError("no ctx.llm available (enable the plugin: plugins.enabled: [lynx_blocks] in config.yaml)")
         return llm
 
-    def __call__(self, context_texts, replace_texts, focus):
+    def __call__(self, context_texts, replace_texts, focus, timeout=None):
+        """``timeout``: seconds for this call (default ``self.timeout``; never more): the emergency folds pass the time
+        that is left of their budget (ticket 1024)."""
         llm = self._resolve()
+        timeout = min(self.timeout, timeout) if timeout else self.timeout
         messages = build_messages(context_texts, replace_texts, focus)
-        kwargs = dict(max_tokens=self.max_tokens, timeout=self.timeout, purpose="lynx_blocks.sum")
+        kwargs = dict(max_tokens=self.max_tokens, timeout=timeout, purpose="lynx_blocks.sum")
         if self.model:
             kwargs["model"] = self.model
         if self.provider:
@@ -81,9 +84,9 @@ class LlmSummariser:
         future = pool.submit(lambda: llm.complete(messages, **kwargs))
         pool.shutdown(wait=False)  # never wait for a hung call
         try:
-            result = future.result(timeout=self.timeout)
+            result = future.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
-            raise TimeoutError("no answer within %g seconds" % self.timeout) from None
+            raise TimeoutError("no answer within %g seconds" % timeout) from None
         if self.on_usage is not None:
             try:
                 self.on_usage(result, sum(len(m["content"]) for m in messages))

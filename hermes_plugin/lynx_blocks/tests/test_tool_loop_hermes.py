@@ -143,8 +143,10 @@ def test_long_single_turn_notices_per_step_emergency_fold_in_the_loop_and_fill_b
     assert sum(1 for r in rows if r["kind"] == "notice") >= 4
 
 
-def test_notice_wording_gets_more_urgent_inside_a_cycle(loop_env, store, builtin_calls):
-    agent, result, requests = run_long_turn(store, calls=14)  # grows from 2k to about 12.8k tokens: steps 1, 2 and 3 (the emergency line)
+def test_notice_wording_gets_more_urgent_inside_a_cycle(loop_env, store, builtin_calls, monkeypatch):
+    # the emergency line is moved up (0.30): a fold just before the third step would end the cycle (notice texts are long since 1024)
+    monkeypatch.setenv("LYNX_BLOCKS_EMERGENCY_FRACTION", "0.30")
+    agent, result, requests = run_long_turn(store, calls=15)  # grows from 2k to about 13k tokens: steps 1, 2 and 3 (the emergency line)
     seen = result["notice_texts"]
     assert len(seen) == 3, [t[:120] for t in seen]
     assert "[SYSTEM NOTICE - context cleanup]" in seen[0] and "REMINDER" not in seen[0]

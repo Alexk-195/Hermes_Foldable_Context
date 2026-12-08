@@ -1,5 +1,5 @@
 # @file_purpose Fill level and cleanup notice of lynx_blocks: own estimate plus real prompt_tokens, once-per-crossing state in the database, text with the largest foldable blocks
-# @keywords notices fill_tokens cleanup_notice cleanup line crossing rearm largest foldable blocks notices table candidates observe check_notice pre_llm_call transform_tool_result CHARS_PER_TOKEN cleanup_fraction
+# @keywords notices headline fill_tokens cleanup_notice cleanup line crossing rearm largest foldable blocks notices table candidates observe check_notice pre_llm_call transform_tool_result CHARS_PER_TOKEN cleanup_fraction
 """Fill level and cleanup notice (ticket 1017; parent 1010 decision 6 and "How the plugin works" 4).
 
 Pure Python, no Hermes imports; the hooks that carry the text into the conversation are in :mod:`hooks`.
@@ -30,7 +30,7 @@ loop their estimate lacks the results of the same step that are not registered y
 window): ``level`` 1 is the crossing of the line, level 2 the first further step, and so on (:func:`notice_level`). The
 newest ``notices`` row carries the level reached (column ``step``; older rows: 1 for ``notice``, 0 for ``rearm``). A
 notice is given only when the level is higher than the one on that row, so there is at most one notice per step, and
-each one is worded more urgently and lists the largest foldable blocks again (:func:`build_notice`). :func:`observe`
+each one is worded more urgently and lists the largest foldable blocks again (:func:`build_notice`; ticket 1024: each with a headline). :func:`observe`
 writes a ``rearm`` row with the lower level when the fill falls back (below the line: level 0, the next crossing
 notifies again; to a lower step: that step is notified again only after the fill climbs past it).
 
@@ -41,9 +41,11 @@ approximated like :func:`message_blocks.protected_blocks`: the newest ``keep_use
 import re
 
 try:
+    from . import headlines
     from .settings import DEFAULTS
     from .tree_store import span
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
+    import headlines
     from settings import DEFAULTS
     from tree_store import span
 
@@ -55,7 +57,7 @@ SYNTAX_REMINDER = (
     "context_ops syntax, one op per line: FLD <ids> <stub you write> | SUM r=<ids> [focus] (a summary replaces the blocks) "
     "| LOD <ids> (part: B-x:<from>-<to>) | DRP <ids>; DRP is a normal way to remove what is no longer needed; u=<real user ID> is optional. "
     "With u=, the block cannot be loaded or searched. FLD keeps a stub; DRP does not. <ids> are B-a, B-a,B-b or "
-    "B-a..B-d. Do not write block IDs at the start of your replies.")
+    "B-a..B-d. Do not write block IDs at the start of your replies. To see folded content again use LOD, do not re-read the file.")
 
 
 def line_tokens(config, window):
@@ -194,8 +196,9 @@ def candidates(store, session, config, limit=MAX_LISTED):
             continue
         chars = sum(len(nodes[j].text) for j in u)
         ids = [nodes[j].block_id for j in u]
-        first = " -> ".join(_first_line(nodes[j].text) for j in u[:2])  # a tool pair: the call, then its result
-        out.append((span(ids), chars, _shorten(first)))
+        # a headline (ticket 1024): tool, file path / command, first line and size of a tool result; start of a message
+        shown = headlines.list_headlines(store, ids, FIRST_LINE_CHARS)
+        out.append((span(ids), chars, _shorten("; ".join(h for _, h in shown[:2]), FIRST_LINE_CHARS + 30)))
     out.sort(key=lambda t: -t[1])
     return out[:limit]
 
@@ -214,8 +217,8 @@ URGENCY = (
     "drop the largest blocks below. Do not read or fetch anything else first.",
 )
 EMERGENCY_WARNING = (
-    "At %g%% of the window the system folds the oldest blocks itself, with short generated stubs and without a summary; "
-    "choosing what to fold or drop yourself keeps what you still need.")
+    "At %g%% of the window the system folds the oldest blocks itself, into summaries (or, if no summary can be written, "
+    "stubs that list headlines); choosing what to fold or drop yourself keeps what you still need.")
 
 
 def notices_in_cycle(store, session):

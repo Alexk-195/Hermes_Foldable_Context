@@ -34,6 +34,8 @@ DEFAULTS: dict[str, Any] = {
     "protect_pairs": 3,
     "chars_per_token": 4,
     "sum": {"model": "", "provider": "", "timeout": 120.0, "max_tokens": 2000, "stub": False},
+    "emergency": {"summaries": True, "time_budget": 90.0, "loop_budget": 30.0, "chunk_tokens": 30000, "parallel": 3,
+                  "keep_task": True},
     "ops": {"max_ops": 50, "max_ids": 200, "target_text": 500, "max_text": 1500},
 }
 _ENVIRONMENT = {
@@ -51,10 +53,16 @@ _ENVIRONMENT = {
     "sum.timeout": "LYNX_BLOCKS_SUM_TIMEOUT",
     "sum.max_tokens": "LYNX_BLOCKS_SUM_MAX_TOKENS",
     "sum.stub": "LYNX_BLOCKS_SUM_STUB",
+    "emergency.summaries": "LYNX_BLOCKS_EMERGENCY_SUMMARIES",
+    "emergency.time_budget": "LYNX_BLOCKS_EMERGENCY_TIME_BUDGET",
+    "emergency.loop_budget": "LYNX_BLOCKS_EMERGENCY_LOOP_BUDGET",
+    "emergency.chunk_tokens": "LYNX_BLOCKS_EMERGENCY_CHUNK_TOKENS",
+    "emergency.parallel": "LYNX_BLOCKS_EMERGENCY_PARALLEL",
+    "emergency.keep_task": "LYNX_BLOCKS_EMERGENCY_KEEP_TASK",
 }
 _FRACTIONS = {"cleanup_fraction", "emergency_fraction", "emergency_target", "notice_step"}
-_NONNEGATIVE = {"protect_users", "protect_pairs"}
-_POSITIVE = {"chars_per_token", "sum.timeout", "sum.max_tokens", "ops.max_ops", "ops.max_ids",
+_NONNEGATIVE = {"protect_users", "protect_pairs", "emergency.time_budget", "emergency.loop_budget"}
+_POSITIVE = {"chars_per_token", "sum.timeout", "sum.max_tokens", "emergency.chunk_tokens", "emergency.parallel", "ops.max_ops", "ops.max_ids",
              "ops.target_text", "ops.max_text"}
 
 

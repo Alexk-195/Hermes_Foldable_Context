@@ -162,15 +162,15 @@ short and allow ranges (`..`) wherever several blocks are named.
 - (1017) The real summariser is `summariser.LlmSummariser` over `ctx.llm.complete` (prompt in `SUM_SYSTEM_PROMPT`; model default = main model,
   `LYNX_BLOCKS_SUM_MODEL`/`_PROVIDER` need `plugins.entries.lynx_blocks.llm.allow_model_override`; `LYNX_BLOCKS_SUM_TIMEOUT` 120 s enforced
   with a worker thread; `LYNX_BLOCKS_SUM_MAX_TOKENS` 2000). Its usage is a `usage` row with `source='sum'` (input tokens in `prompt_tokens`);
-  it never feeds the fill level. The emergency `compress()` does not use SUM (generated stubs only).
+  it never feeds the fill level. The emergency `compress()` and the in-loop emergency fold use the same summariser (1024, see "Emergency `compress()`").
 - Executed synchronously inside the `context_ops` call, like every other op; the summariser call itself runs before the database write transaction (no write lock during the LLM call, see 1014). If the LLM call fails or the
   summary is not shorter than its sources, the op is rejected and nothing changes.
 - Rules: `r` must not contain protected blocks; a tool call and its result are replaced together or not
   at all; `c` may contain protected blocks (read only). Model: the main model by default, configurable; its
   tokens and cache numbers are logged as their own `usage` rows.
 - Differs from a multi-block FOLD: with FOLD the main LLM writes a short stub itself; SUMMARIZE produces a
-  real summary through a separate call, so the main LLM need not write it. The emergency `compress()` can use
-  SUMMARIZE as well.
+  real summary through a separate call, so the main LLM need not write it. The emergency `compress()` and the
+  in-loop emergency fold use it as well (1024).
 
 Validation per op, independently: ID shape and check character, ID exists, block not protected, size within limits
 (LOAD), `u=` (if given) is a real user message (DROP), `r` blocks unprotected and tool pairs complete (FOLD,
@@ -244,9 +244,26 @@ A tool call and its tool result are folded together, never split (strict provide
    the gateway resets the session (`agent/turn_overflow.py` L433-453, F-2A16X; `gateway/run_turn_persistence.py`
    L432-437, F-27WTZ). Ladder:
    1. commit all request-only folds;
-   2. fold the oldest unprotected blocks into inner nodes with a generated stub (author `emergency_compress`);
-   3. respect the protection rules above and never split a tool pair;
-   4. only if still too big, group-fold the oldest stubs into one inner node.
+   2. fold the oldest unprotected blocks in sections (one per turn; small turns merged to about 4,000 characters; split so that one
+      summary call fits the model) into inner nodes (author `emergency_compress`): (1024) a section becomes a `summary` node written by
+      the summariser (same prompt as SUM, `ctx.llm`, run before and outside any database write, in parallel, within a time budget),
+      with `summary` edges and sources listed by the engine, plus a deterministic line naming the tools whose results it replaces
+      ("use LOD, do not read or run it again"); the first real user message (the task) is background of every call. When no
+      summary can be written (no model, budget used up, call failed or timed out, summary not shorter than its sources) the
+      section becomes a `fold` node whose stub lists the **headlines** of its children (below), so the ladder still shrinks;
+   3. respect the protection rules above and never split a tool pair; (1024) the first real user message of the list (the task)
+      is also kept by the emergency folds (`emergency.keep_task`, default on; the model can still fold or drop it itself);
+   4. only if still too big, group-fold the oldest stubs and summaries into one inner node (a summary of summaries, or a headline list).
+
+   **Headlines (1024)** are one-line descriptions of a block, computed at render time from the block content and the tool pair edges
+   (never stored): a tool result is `<tool> <main argument>: <first meaningful line> (<size>)` (main argument = file path, command or
+   query, taken from the call), a message is `<role>: <start of its text>`, an inner node its first line. They are used in the
+   fallback stubs, in the cleanup notice and in the result of `DRP` on a stub (it lists what the stub hid and whether it can still be
+   loaded). Where the ladder runs: `compress()` (budget `emergency.time_budget`, at most 80 % of Hermes' `context_timeout_seconds`)
+   and the in-loop fold before a request (`emergency.loop_budget`, default 30 s: summaries are awaited that long, the sections
+   without one get headline stubs at once, so a request is never held longer; a later upgrade of a headline stub to a summary is
+   not done). LOD instead of re-reading: the tool description and the notice say so; when a tool call reads a file whose
+   earlier read is folded, the `transform_tool_result` hook appends a one-line hint naming the file and the stub.
 
    (1016) Steps 2 and 4 run only above the emergency line (`emergency_fraction` x window, default 0.90), for
    manual `/compress` (`force`) and for provider-proven overflow (`bypass_cooldown`, the only caller that passes it);
@@ -362,6 +379,7 @@ emergency ladder folds down to). The engine sets `protect_first_n = protect_last
 turn-start preflight (and so the durable commit) for transcripts of at most `protect_first_n + protect_last_n + 1`
 rows. The engine computes its line from the window and not from `threshold_tokens`: the host lowers that attribute
 when its (unused) auxiliary summary model has a smaller window.
+(1024) Section `emergency` of the config file (env `LYNX_BLOCKS_EMERGENCY_SUMMARIES`, `_TIME_BUDGET`, `_LOOP_BUDGET`, `_CHUNK_TOKENS`, `_PARALLEL`, `_KEEP_TASK`): see CONTRIBUTING.md.
 
 Hard-off variant for debugging: `compression.enabled: false` (an overflow then fails the turn, no reset).
 `compression.threshold` and the other tuning keys do not reach a plugin engine. Do not subclass the built-in
@@ -400,7 +418,7 @@ and context size over the run.
 | 1021 | Rejection messages for protected blocks name the rule and the way out | 1020 |
 | 1022 | Emergency brake inside a tool loop and repeated cleanup notices | 1018 |
 | 1023 | Block ID rendering that the model does not imitate | 1018 |
-| 1024 | Emergency folds as summaries; headlines for leaves; LOD instead of re-reading | 1018, 1022 |
+| 1024 | Emergency folds as summaries; headlines for leaves; LOD instead of re-reading; DRP lists hidden headlines | 1018, 1022 |
 | 1025 | LLM abstracts for large leaves as abstract_of blocks | 1024 |
 | 1026 | DRP always allowed, u= optional | 1021 |
 

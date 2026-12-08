@@ -22,11 +22,11 @@ Decided with the user: emergency folds are created like a summary (an LLM call, 
    which facts it drops.
 
 ## Acceptance Criteria
-- [ ] Emergency folds produce summary nodes with real content; with a failing summariser they produce headline
+- [x] Emergency folds produce summary nodes with real content; with a failing summariser they produce headline
       stubs and still shrink by more than 5 % (tests)
-- [ ] Headlines name tool, file path or command for tool results (tests)
-- [ ] Re-read hint and LOD advice present; DRP result lists hidden headlines (tests)
-- [ ] All existing tests still pass
+- [x] Headlines name tool, file path or command for tool results (tests)
+- [x] Re-read hint and LOD advice present; DRP result lists hidden headlines (tests)
+- [x] All existing tests still pass
 
 ## Related Tickets
 - Blocks: -

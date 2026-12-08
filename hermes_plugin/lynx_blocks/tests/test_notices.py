@@ -164,7 +164,7 @@ def test_notice_lists_largest_foldable_blocks_and_leaves_protected_ones_out(stor
     # the newest user message and the newest tool pair (a3 with its results) are protected: not listed
     protected = {bid(2), bid(9), bid(10), bid(11)}  # u1, and a3 with its two results
     assert not any(l.split()[1].split("..")[0].split(",")[0] in protected for l in listed), listed
-    assert any("[tool call read_file] {\"path\": \"f0.py\"} -> contents of f0.py" in l for l in listed)  # call -> result first line
+    assert any("read_file f0.py: contents of f0.py" in l for l in listed)  # headline: tool, path, first line (ticket 1024)
     assert all(len(l) < 200 for l in listed)
 
 

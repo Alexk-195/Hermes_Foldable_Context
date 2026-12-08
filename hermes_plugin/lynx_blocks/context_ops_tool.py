@@ -36,8 +36,8 @@ TOOL_DESCRIPTION = (
     "FLD <ids> <stub>  fold blocks into one short stub you write (lossless; the stub lists its sources)\n"
     "LOD <ids>  load back what a stub or summary stands for (arrives in this tool result); only the room before the cleanup line "
     "limits it. Part of a big block: B-x:<from>-<to> or B-x:<from>- (lines, 1-based); lines already in your context are skipped; "
-    "replace=<ids> drops the old copy (call and result)\n"
-    "DRP <ids>  drop what is no longer needed; u=<real user ID> is optional. With u=, dropped blocks cannot be loaded/searched. "
+    "replace=<ids> drops the old copy (call and result). To see folded content again use LOD, do not re-read the file\n"
+    "DRP <ids>  drop what is no longer needed (for a stub the result lists what it hid); u=<real user ID> is optional. With u=, dropped blocks cannot be loaded/searched. "
     "FLD keeps a stub; DRP does not.\n"
     "SUM [c=<ids>] r=<ids> [focus]  a summary replaces the r blocks (c = read-only background)\n"
     "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
@@ -76,6 +76,10 @@ class EngineConfig:
     * ``emergency_in_loop`` (``LYNX_BLOCKS_EMERGENCY_IN_LOOP``, default true): ``select_context`` itself runs the emergency
       fold before a request is built when the fill is above the emergency line, so a long tool loop is held down without
       Hermes' per-turn compression attempts (ticket 1022);
+    * ``emergency_*`` (ticket 1024, file section ``emergency``): ``summaries`` (emergency folds are written by the SUM model;
+      false = headline stubs), ``time_budget`` / ``loop_budget`` seconds for the summary calls of ``compress()`` / of a fold inside
+      a tool loop, ``chunk_tokens`` largest input of one call, ``parallel`` calls at once, ``keep_task`` (the first real user
+      message is not folded by the emergency ladder);
     * ``sum_stub``: use the built-in :func:`stub_summariser` instead of the model call (``LYNX_BLOCKS_SUM_STUB=1``; development);
     * ``chars_per_token`` (``LYNX_BLOCKS_CHARS_PER_TOKEN``, default 4): characters per token of the own fill estimate
       (fill level, notices, ``context_ops`` report; the emergency ladder of ``compress()`` keeps its own 4);
@@ -97,6 +101,12 @@ class EngineConfig:
     sum_provider: str = DEFAULTS["sum"]["provider"]
     sum_timeout: float = DEFAULTS["sum"]["timeout"]
     sum_max_tokens: int = DEFAULTS["sum"]["max_tokens"]
+    emergency_summaries: bool = DEFAULTS["emergency"]["summaries"]
+    emergency_budget: float = DEFAULTS["emergency"]["time_budget"]
+    emergency_loop_budget: float = DEFAULTS["emergency"]["loop_budget"]
+    emergency_chunk_tokens: int = DEFAULTS["emergency"]["chunk_tokens"]
+    emergency_parallel: int = DEFAULTS["emergency"]["parallel"]
+    emergency_keep_task: bool = DEFAULTS["emergency"]["keep_task"]
     db: Optional[str] = None
     limits: OpsLimits = field(default_factory=OpsLimits)
     _settings_loader: Optional[SettingsLoader] = field(default=None, repr=False, compare=False)
@@ -125,6 +135,12 @@ class EngineConfig:
         self.sum_provider = values["sum"]["provider"]
         self.sum_timeout = values["sum"]["timeout"]
         self.sum_max_tokens = values["sum"]["max_tokens"]
+        self.emergency_summaries = values["emergency"]["summaries"]
+        self.emergency_budget = values["emergency"]["time_budget"]
+        self.emergency_loop_budget = values["emergency"]["loop_budget"]
+        self.emergency_chunk_tokens = values["emergency"]["chunk_tokens"]
+        self.emergency_parallel = values["emergency"]["parallel"]
+        self.emergency_keep_task = values["emergency"]["keep_task"]
         self.db = values["db"]
         self.limits = OpsLimits(**values["ops"])
         return True

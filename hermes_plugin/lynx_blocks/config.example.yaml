@@ -15,6 +15,13 @@ sum: # model request settings
   timeout: 120 # SUM call timeout in seconds
   max_tokens: 2000 # maximum generated SUM tokens
   stub: false # use the development-only placeholder summariser
+emergency: # emergency folds (ticket 1024): sections become summaries written by the SUM model, headline stubs as fallback
+  summaries: true # false = headline stubs only, no model call
+  time_budget: 90 # seconds for all summary calls of one compress() (also capped at 80% of Hermes' compression.context_timeout_seconds)
+  loop_budget: 30 # seconds a fold inside a tool loop (before a request) may wait for summaries; 0 = headline stubs at once
+  chunk_tokens: 30000 # largest input of one summary call (also capped at 40% of the window); bigger sections are split
+  parallel: 3 # summary calls at the same time
+  keep_task: true # the emergency folds leave the first real user message (the task) alone
 ops: # context_ops parser limits
   max_ops: 50 # operations accepted per context_ops call
   max_ids: 200 # IDs or ranges accepted per field

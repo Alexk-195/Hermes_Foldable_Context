@@ -31,6 +31,8 @@ file:./tickets/done/1018_ticket.md:# Ticket 1018: End-to-end test in tmux sessio
 file:./tickets/done/1018_ticket_result.md:# Ticket 1018 Result
 file:./tickets/done/1019_ticket.md:# Ticket 1019: Config file for lynx_blocks settings
 file:./tickets/done/1019_ticket_result.md:# Ticket 1019 Result
+file:./tickets/done/1020_ticket.md:# Ticket 1020: LOD of large blocks: no per-call limit, only the cleanup line; partial LOD
+file:./tickets/done/1020_ticket_result.md:# Ticket 1020 Result
 file:./tickets/done/1021_ticket.md:# Ticket 1021: Rejection messages for protected blocks name the rule and the way out
 file:./tickets/done/1021_ticket_result.md:# Ticket 1021 Result
 file:./tickets/done/1022_ticket.md:# Ticket 1022: Emergency brake inside a tool loop and repeated cleanup notices

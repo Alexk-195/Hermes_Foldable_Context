@@ -93,6 +93,12 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `sum.timeout` | `LYNX_BLOCKS_SUM_TIMEOUT` | `120` seconds | `SUM` call timeout. |
 | `sum.max_tokens` | `LYNX_BLOCKS_SUM_MAX_TOKENS` | `2000` | Maximum `SUM` output tokens. |
 | `sum.stub` | `LYNX_BLOCKS_SUM_STUB` | `false` | Use the development placeholder summariser. |
+| `emergency.summaries` | `LYNX_BLOCKS_EMERGENCY_SUMMARIES` | `true` | Emergency folds are summaries written by the `sum` model; `false` = headline stubs only. |
+| `emergency.time_budget` | `LYNX_BLOCKS_EMERGENCY_TIME_BUDGET` | `90` seconds | All summary calls of one `compress()` (also capped at 80 % of Hermes' `compression.context_timeout_seconds`); sections without a summary get headline stubs. |
+| `emergency.loop_budget` | `LYNX_BLOCKS_EMERGENCY_LOOP_BUDGET` | `30` seconds | Longest a fold inside a tool loop waits for summaries before a request; `0` = headline stubs at once. |
+| `emergency.chunk_tokens` | `LYNX_BLOCKS_EMERGENCY_CHUNK_TOKENS` | `30000` | Largest input of one summary call (also at most 40 % of the window); bigger sections are split. |
+| `emergency.parallel` | `LYNX_BLOCKS_EMERGENCY_PARALLEL` | `3` | Summary calls at the same time. |
+| `emergency.keep_task` | `LYNX_BLOCKS_EMERGENCY_KEEP_TASK` | `true` | The emergency folds leave the first real user message (the task) alone. |
 | `ops.max_ops` | — | `50` | Operations accepted per `context_ops` call. |
 | `ops.max_ids` | — | `200` | IDs or ranges accepted per field. |
 | `ops.target_text` | — | `500` | Recommended stub/focus length in characters. |
