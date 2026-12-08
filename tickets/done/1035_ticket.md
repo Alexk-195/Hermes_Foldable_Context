@@ -26,6 +26,6 @@ reasoning uses up the whole budget and no answer text is left. SUM (`sum.max_tok
 - Note in the result how many abstracts succeed after the fix (restart of the dev Hermes is done by the main agent).
 
 ## Acceptance Criteria
-- [ ] Cause verified and written into the result
-- [ ] Abstract and SUM calls return text with Inkling 2 Small
-- [ ] Clear log message for an exhausted budget; tests green in both suites
+- [x] Cause verified and written into the result
+- [x] Abstract and SUM calls return text with Inkling 2 Small
+- [x] Clear log message for an exhausted budget; tests green in both suites
