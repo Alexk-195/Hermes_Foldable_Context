@@ -116,10 +116,10 @@ sometimes write them; the database stores the canonical code.
   results become leaf blocks like any other tool result.
 - Each reference is validated on its own (check character, exists, not dropped by user request); invalid ones
   are reported in the result.
-- **Size check before loading**: the engine adds up the size of all requested items and compares it with a
-  per-call limit and with the room left before the cleanup line. If it is too much, nothing is loaded; the
-  result lists each item with its size, so the LLM can ask again for a smaller set. Both limits are
-  configurable.
+- **Size check before loading**: the engine adds up the size of all requested items; the LOD is applied only if
+  the fill after loading stays below the cleanup line. There is no per-call limit (removed in 1020). If it does
+  not fit, nothing is loaded; the result lists each item with its size and the ways out (fold first, load
+  fewer, load a line range `LOD B-x:<from>-<to>`, 1020).
 - The loaded content arrives as the `context_ops` tool result, each item headed by its source reference
   (`[LOD B-7K3Q] ...`), so the result is one new block that can be folded again later. (1015: the tool result row
   itself is that block, a normal leaf; the `loaded` block of the tree is only the record with its `loaded_from` edges
@@ -385,7 +385,7 @@ and context size over the run.
 | 1017 | Fill-level notices, cleanup trigger and SUM via `ctx.llm` | 1015 |
 | 1018 | End-to-end test in tmux session `hermes` and measurement log | 1016, 1017 |
 | 1019 | Config file for lynx_blocks settings | - |
-| 1020 | LOD of large blocks: single-block exception and partial LOD | 1019 |
+| 1020 | LOD of large blocks: no per-call limit, only the cleanup line; partial LOD | 1019 |
 
 ## Acceptance Criteria
 - [ ] Plugin loads in Hermes with `context.engine: lynx_blocks`; IDs are rendered from the first request

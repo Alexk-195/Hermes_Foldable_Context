@@ -16,7 +16,7 @@ runtime, with environment variables still overriding it.
 | `emergency_target` | `LYNX_BLOCKS_EMERGENCY_TARGET` | 0.50 | target fill level after emergency folding |
 | `protect_users` | `LYNX_BLOCKS_PROTECT_USERS` | 2 | N: protected last real user messages |
 | `protect_pairs` | `LYNX_BLOCKS_PROTECT_PAIRS` | 3 | K: protected last tool pairs of the running turn |
-| `max_load_chars` | `LYNX_BLOCKS_MAX_LOAD_CHARS` | current code default | LOD limit per call |
+| (`max_load_chars`) | `LYNX_BLOCKS_MAX_LOAD_CHARS` | 20000 | LOD limit per call; will be removed in 1020, no need to add it to the config file |
 | `chars_per_token` | `LYNX_BLOCKS_CHARS_PER_TOKEN` | 4 | own fill estimate |
 | `sum.model`, `sum.provider` | `LYNX_BLOCKS_SUM_MODEL`, `LYNX_BLOCKS_SUM_PROVIDER` | main model | model for SUM |
 | `sum.timeout` | `LYNX_BLOCKS_SUM_TIMEOUT` | 120 s | SUM time limit |
