@@ -88,6 +88,7 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `protect_users` | `LYNX_BLOCKS_PROTECT_USERS` | `2` | Previous real user messages protected from edits. |
 | `protect_pairs` | `LYNX_BLOCKS_PROTECT_PAIRS` | `3` | Newest tool pairs of the running turn protected from edits. |
 | `chars_per_token` | `LYNX_BLOCKS_CHARS_PER_TOKEN` | `4` | Characters per token in the engine's own fill estimate. |
+| `id_style` | `LYNX_BLOCKS_ID_STYLE` | `tools_only` | Where block IDs are rendered (ticket 1023): `tools_only` (user and tool messages, stubs, summaries; none on assistant messages), `prefix` (start of every message), `suffix` (line `⟦B-x⟧` after every message). |
 | `sum.model` | `LYNX_BLOCKS_SUM_MODEL` | main model | Model used for `SUM`; an override requires `allow_model_override`. |
 | `sum.provider` | `LYNX_BLOCKS_SUM_PROVIDER` | main provider | Provider used for `SUM`. |
 | `sum.timeout` | `LYNX_BLOCKS_SUM_TIMEOUT` | `120` seconds | `SUM` call timeout. |
@@ -103,6 +104,10 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `ops.max_ids` | — | `200` | IDs or ranges accepted per field. |
 | `ops.target_text` | — | `500` | Recommended stub/focus length in characters. |
 | `ops.max_text` | — | `1500` | Hard stub/focus length limit in characters. |
+
+Measure the block-ID echo rate of a dev Hermes session with `scripts/echo_rate.py --since "YYYY-MM-DD HH:MM:SS"` (ticket 1023).
+Every database needs a directory of its own (`blocks/` sits next to the file, and two databases in one directory collide on
+block files), e.g. `LYNX_BLOCKS_DB=~/.local/share/lynx_blocks/run_x/lynx_blocks.db`.
 
 `LYNX_BLOCKS_DB` only selects the database path; it does not relocate the config file. The same keys and defaults are
 shown in `hermes_plugin/lynx_blocks/config.example.yaml`.

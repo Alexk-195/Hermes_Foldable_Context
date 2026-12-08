@@ -46,3 +46,4 @@ def register(ctx):
     hooks = _load_hooks_module().make_hooks()
     ctx.register_hook("pre_llm_call", hooks.pre_llm_call)
     ctx.register_hook("transform_tool_result", hooks.transform_tool_result)
+    ctx.register_hook("transform_llm_output", hooks.transform_llm_output)

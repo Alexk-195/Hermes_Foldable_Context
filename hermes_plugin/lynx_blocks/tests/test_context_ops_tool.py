@@ -115,7 +115,7 @@ def test_load_content_arrives_once_in_the_tool_result(store):
 
 
 def test_pair_must_be_folded_together_and_typos_differ_from_unknown(store):
-    s = Session(store)
+    s = Session(store, id_style="prefix")  # the call has its own visible ID, so a lonely half is a rejection
     pairs = big(s)
     a, t = s.names(pairs[1])
     assert "tool call and result must be handled together" in s.ops("FLD %s lonely" % t)

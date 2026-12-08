@@ -28,7 +28,7 @@ def make(**kw):
     kw.setdefault("keep_users", 0)
     kw.setdefault("keep_pairs", 1)
     kw.setdefault("emergency_in_loop", False)  # these tests are about notices and cache bytes; the fold has its own tests
-    eng = LynxBlocksEngine(config=EngineConfig(**kw), llm=llm)
+    eng = LynxBlocksEngine(config=EngineConfig(**dict({"id_style": "prefix"}, **kw)), llm=llm)
     eng.bind_session_state(session_db=object(), session_id=SID)
     eng.update_model("test/model", WINDOW)
     return eng
@@ -229,7 +229,7 @@ def test_register_wires_engine_llm_and_both_hooks():
     ctx = Ctx()
     mod.register(ctx)
     assert ctx.engine.name == "lynx_blocks" and ctx.engine.llm is ctx.llm
-    assert set(ctx.hooks) == {"pre_llm_call", "transform_tool_result"}
+    assert set(ctx.hooks) == {"pre_llm_call", "transform_tool_result", "transform_llm_output"}
 
     class Collector:  # the context-engine loader's collector: no llm, register_hook is a no-op
         engine = None

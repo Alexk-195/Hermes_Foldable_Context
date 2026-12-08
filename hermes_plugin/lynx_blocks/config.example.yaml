@@ -9,6 +9,7 @@ emergency_in_loop: true # fold above the emergency line before each request, als
 protect_users: 2 # number of previous real user messages protected
 protect_pairs: 3 # newest tool pairs of the running turn protected
 chars_per_token: 4 # characters per estimated token
+id_style: tools_only # where block IDs are rendered: prefix (start of every message), suffix (line after every message), tools_only (none on assistant messages)
 sum: # model request settings
   model: "" # SUM model; empty uses the main model
   provider: "" # SUM provider; empty uses the main provider

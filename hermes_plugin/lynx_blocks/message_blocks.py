@@ -78,40 +78,46 @@ def is_stub_row(session, msg):
     return isinstance(msg, dict) and stub_block(session, message_uid(msg)) is not None
 
 
-_ECHO = re.compile(r"\s*\[(B-[0-9A-Za-z]+)\][ \t]*\n?")
+ID_STYLES = ("prefix", "suffix", "tools_only")  # ticket 1023: where the block ID is rendered (setting ``id_style``)
+SUFFIX_OPEN, SUFFIX_CLOSE = "\u27e6", "\u27e7"  # style ``suffix``: ID at the end of a message as a line ``⟦B-x⟧``
+
+# an ID-shaped tag: real or invented (ticket 1023: the model writes the next ID it expects, e.g. [B-ZZ5], with a wrong check character)
+_TAG = r"(?:\[(B-[0-9A-Za-z]{1,8})\]|\u27e6(B-[0-9A-Za-z]{1,8})\u27e7)"
+_ECHO = re.compile(r"\s*" + _TAG + r"[ \t]*\n?")
+_ECHO_END = re.compile(r"\n?[ \t]*" + _TAG + r"\s*$")
 
 
 def strip_echo(text):
-    """Remove echoed block IDs (``[B-7K3Q] ``) from the start of an assistant text (ticket 1017: models copy the prefix
-    they see on every message). Only IDs with a valid check character at the very start are removed, so ordinary text
-    that merely looks like a tag stays. The stored Hermes row is never changed; leaf text and rendering both strip."""
+    """Remove echoed block IDs (``[B-7K3Q] `` or ``⟦B-7K3Q⟧``) from the start and the end of an assistant text (ticket 1017:
+    models copy the prefix they see on every message; ticket 1023: the suffix form). Only tags
+    at the very start or end are removed (ID-shaped tags only, real or invented; ``[B-x]`` inside the text stays). The stored Hermes row is
+    never changed; leaf text and rendering both strip."""
     if not isinstance(text, str):
         return text
     while True:
         m = _ECHO.match(text)
         if not m:
-            return text
-        try:
-            block_id.decode(m.group(1))
-        except Exception:
-            return text
+            break
         text = text[m.end():]
+    while True:
+        m = _ECHO_END.search(text)
+        if not m:
+            return text
+        text = text[:m.start()]
 
 
 def _strip_echo_content(content):
-    """``strip_echo`` on a message ``content``: a string, or the first text part of a part list."""
+    """``strip_echo`` on a message ``content``: a string, or the first and the last text part of a part list."""
     if isinstance(content, str):
         return strip_echo(content)
     if isinstance(content, list):
-        for i, part in enumerate(content):
-            if isinstance(part, dict) and part.get("type") in _TEXT_PART_TYPES and isinstance(part.get("text"), str):
-                if i == 0:
-                    return [dict(part, text=strip_echo(part["text"]))] + list(content[1:])
-                break
-            if isinstance(part, str):
-                if i == 0:
-                    return [strip_echo(part)] + list(content[1:])
-                break
+        out = list(content)
+        texts = [i for i, part in enumerate(out) if isinstance(part, str)
+                 or (isinstance(part, dict) and part.get("type") in _TEXT_PART_TYPES and isinstance(part.get("text"), str))]
+        for i in sorted({texts[0], texts[-1]}) if texts else ():
+            part = out[i]
+            out[i] = strip_echo(part) if isinstance(part, str) else dict(part, text=strip_echo(part["text"]))
+        return out
     return content
 
 
@@ -201,6 +207,15 @@ def prefix_content(content, prefix):
     return prefix
 
 
+def suffix_content(content, tag):
+    """``content`` with ``tag`` on a line of its own after its text; a part list gets a trailing text part."""
+    if isinstance(content, str):
+        return "%s\n%s" % (content, tag) if content else tag
+    if isinstance(content, list):
+        return list(content) + [{"type": "text", "text": tag}]
+    return tag
+
+
 def _prefix_anthropic_blocks(blocks, prefix):
     """Ordered Anthropic blocks (replayed instead of ``content``) with the ID in front of the first text block;
     without a text block a new one goes after the leading thinking blocks (they must stay first)."""
@@ -216,25 +231,60 @@ def _prefix_anthropic_blocks(blocks, prefix):
     return out
 
 
-def _strip_echo_blocks(blocks):
-    """Anthropic blocks with the echo removed from the first text block."""
+def _suffix_anthropic_blocks(blocks, tag):
+    """Ordered Anthropic blocks with the ID line after the last text block; without a text block a new one goes after
+    the leading thinking blocks (so before any tool_use block)."""
     out = [dict(b) if isinstance(b, dict) else b for b in blocks]
-    for b in out:
+    for i in range(len(out) - 1, -1, -1):
+        b = out[i]
         if isinstance(b, dict) and b.get("type") == "text":
-            b["text"] = strip_echo(b.get("text"))
-            break
+            b["text"] = "%s\n%s" % (b["text"], tag) if b.get("text") else tag
+            return out
+    at = 0
+    while at < len(out) and isinstance(out[at], dict) and out[at].get("type") in ("thinking", "redacted_thinking"):
+        at += 1
+    out.insert(at, {"type": "text", "text": tag})
     return out
 
 
-def render_leaf(api_msg, bid):
-    """The request message of a visible leaf: ``api_msg`` with the block ID in front of its text."""
-    prefix = "[%s]" % block_id.encode(bid)
+def _strip_echo_blocks(blocks):
+    """Anthropic blocks with the echo removed from the first and the last text block."""
+    out = [dict(b) if isinstance(b, dict) else b for b in blocks]
+    texts = [i for i, b in enumerate(out) if isinstance(b, dict) and b.get("type") == "text"]
+    for i in sorted({texts[0], texts[-1]}) if texts else ():
+        out[i]["text"] = strip_echo(out[i].get("text"))
+    return out
+
+
+def render_leaf(api_msg, bid, style="prefix"):
+    """The request message of a visible leaf: ``api_msg`` with the block ID rendered as ``style`` says (ticket 1023):
+
+    * ``prefix`` (default): ``[B-x] `` in front of the text of every message;
+    * ``suffix``: a line ``⟦B-x⟧`` after the text of every message;
+    * ``tools_only``: ``[B-x] `` in front of user and tool messages only; assistant messages carry no ID (their tool
+      calls are addressed through the result's ID, other assistant text through a range between neighbouring IDs).
+
+    Echoed IDs in an assistant message are stripped first in every style."""
+    assistant = api_msg.get("role") == "assistant"
     msg = dict(api_msg)
-    assistant = msg.get("role") == "assistant"
-    msg["content"] = prefix_content(_strip_echo_content(msg.get("content")) if assistant else msg.get("content"), prefix)
     blocks = msg.get("anthropic_content_blocks")
-    if assistant and isinstance(blocks, list) and blocks:
-        msg["anthropic_content_blocks"] = _prefix_anthropic_blocks(_strip_echo_blocks(blocks), prefix)
+    has_blocks = assistant and isinstance(blocks, list) and blocks
+    if assistant:
+        msg["content"] = _strip_echo_content(msg.get("content"))
+        if has_blocks:
+            msg["anthropic_content_blocks"] = _strip_echo_blocks(blocks)
+        if style == "tools_only":
+            return msg
+    if style == "suffix":
+        tag = "%s%s%s" % (SUFFIX_OPEN, block_id.encode(bid), SUFFIX_CLOSE)
+        msg["content"] = suffix_content(msg.get("content"), tag)
+        if has_blocks:
+            msg["anthropic_content_blocks"] = _suffix_anthropic_blocks(msg["anthropic_content_blocks"], tag)
+        return msg
+    prefix = "[%s]" % block_id.encode(bid)
+    msg["content"] = prefix_content(msg.get("content"), prefix)
+    if has_blocks:
+        msg["anthropic_content_blocks"] = _prefix_anthropic_blocks(msg["anthropic_content_blocks"], prefix)
     return msg
 
 
@@ -275,11 +325,13 @@ def _aligned(api_messages, conv_messages):
     return offset
 
 
-def build_request(store, session, api_messages, conv_messages, *, known=None, turn=None, rendered=None):
+def build_request(store, session, api_messages, conv_messages, *, known=None, turn=None, rendered=None,
+                  id_style="prefix"):
     """Register new rows and render the frontier into a request message list; None means "leave the request alone"
     (fail open: no alignment, a missing uid in the middle, or the newest user row is not in the context).
 
     ``rendered``: optional callable ``session -> [Rendered]`` (the engine's cache); default ``store.render``.
+    ``id_style``: how visible leaves carry their ID (:func:`render_leaf`, ticket 1023).
     """
     if not conv_messages:
         return None
@@ -305,7 +357,7 @@ def build_request(store, session, api_messages, conv_messages, *, known=None, tu
     out = []
     for node in nodes:
         api_msg = api_by_block.get(node.block_id)
-        out.append(render_leaf(api_msg, node.block_id) if api_msg is not None and node.kind == "leaf"
+        out.append(render_leaf(api_msg, node.block_id, id_style) if api_msg is not None and node.kind == "leaf"
                    else render_node(node))
     out.extend(api_messages[offset + first_unstamped:])  # rows not persisted yet, unchanged
     return list(api_messages[:offset]) + heal_tool_pairs(out)

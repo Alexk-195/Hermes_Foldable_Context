@@ -8,8 +8,6 @@ file:./tickets/open/1010_ticket.md:# Ticket 1010: Hermes Agent plugin `lynx_bloc
 file:./tickets/open/1010_ticket_result.md:# Ticket 1010 Result
 file:./tickets/open/1023_ticket.md:# Ticket 1023: Block ID rendering that the model does not imitate
 file:./tickets/open/1023_ticket_result.md:# Ticket 1023 Result
-file:./tickets/open/1024_ticket.md:# Ticket 1024: Emergency folds as summaries; headlines for leaves; LOD instead of re-reading
-file:./tickets/open/1024_ticket_result.md:# Ticket 1024 Result
 file:./tickets/open/1025_ticket.md:# Ticket 1025: LLM abstracts for large leaves as abstract_of blocks
 file:./tickets/open/1025_ticket_result.md:# Ticket 1025 Result
 

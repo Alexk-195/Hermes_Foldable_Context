@@ -206,7 +206,11 @@ A tool call and its tool result are folded together, never split (strict provide
 ## How the plugin works
 
 1. **Rendering** (`select_context`, every request): register new Hermes rows as leaf blocks, then render the
-   current frontier from the database: each node prefixed with its block ID (`[B-7K3Q] ...`), inner nodes as
+   current frontier from the database: each node prefixed with its block ID (`[B-7K3Q] ...`; 1023: by default only user and tool
+   messages, stubs and summaries carry the prefix, assistant messages carry none because the model copied it into its own
+   output in about 40 % of the tool-call turns; setting `id_style`: `tools_only` (default) / `prefix` / `suffix`; with `tools_only`
+   a tool call and its result are folded together when only the result is named, and other assistant text is reached by a
+   range `B-a..B-d`), inner nodes as
    their stub or summary (1015: stubs, summaries and loaded blocks are `user` messages; a visible leaf keeps its
    request message, so its structure and replay data stay; the request rows are matched to the stored rows from the end). Pure function of the database state, so the same state gives the same bytes and the
    prompt cache stays valid. IDs are rendered from the first request on.

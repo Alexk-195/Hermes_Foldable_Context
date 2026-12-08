@@ -30,23 +30,48 @@ except ImportError:  # loaded as top-level modules (tests, loading by file path)
 TOOL_NAME = "context_ops"
 CHARS_PER_TOKEN = DEFAULTS["chars_per_token"]  # rough estimate used for the fill level
 
-TOOL_DESCRIPTION = (
-    "Edit your own context. Every message in your context starts with a block ID like [B-7K3Q]. "
-    "One op per line in `ops`:\n"
-    "FLD <ids> <stub>  fold blocks into one short stub you write (lossless; the stub lists its sources)\n"
-    "LOD <ids>  load back what a stub or summary stands for (arrives in this tool result); only the room before the cleanup line "
-    "limits it. Part of a big block: B-x:<from>-<to> or B-x:<from>- (lines, 1-based); lines already in your context are skipped; "
-    "replace=<ids> drops the old copy (call and result). To see folded content again use LOD, do not re-read the file\n"
-    "DRP <ids>  drop what is no longer needed (for a stub the result lists what it hid); u=<real user ID> is optional. With u=, dropped blocks cannot be loaded/searched. "
-    "FLD keeps a stub; DRP does not.\n"
-    "SUM [c=<ids>] r=<ids> [focus]  a summary replaces the r blocks (c = read-only background)\n"
-    "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
-    "Keep a stub or focus within about 500 characters (hard limit 1500). "
-    "A tool call and its result are always handled together. Protection: system prompt; current/previous N real users "
-    "(fold in later turns); last K tool pairs (after more calls/next turn); active context_ops call. "
-    "Ops run at once; the result lists applied and rejected ops with reasons and the fill level. "
-    "The [B-x] prefix is added by the system: never write block IDs at the start of your own replies."
-)
+_ID_INTRO = {
+    "prefix": "Every message in your context starts with a block ID like [B-7K3Q]. ",
+    "suffix": "Every message in your context ends with a line holding its block ID, like \u27e6B-7K3Q\u27e7. ",
+    "tools_only": "Tool results, user messages, stubs and summaries start with a block ID like [B-7K3Q]; your own messages "
+                  "carry none: a tool call and its result are one unit (use the result's ID), any other message of yours "
+                  "lies inside a range between the IDs around it. ",
+}
+_ID_OUTRO = {
+    "prefix": "The [B-x] prefix is added by the system: never write block IDs at the start of your own replies.",
+    "suffix": "The \u27e6B-x\u27e7 line is added by the system: never write block IDs in your own replies.",
+    "tools_only": "The [B-x] prefix is added by the system: never write block IDs at the start of your own replies.",
+}
+
+
+def tool_description(style="prefix"):
+    """The tool description for the block-ID rendering ``style`` (ticket 1023; only the two ID sentences differ)."""
+    style = style if style in _ID_INTRO else "prefix"
+    return (
+        "Edit your own context. " + _ID_INTRO[style] +
+        "One op per line in `ops`:\n"
+        "FLD <ids> <stub>  fold blocks into one short stub you write (lossless; the stub lists its sources)\n"
+        "LOD <ids>  load back what a stub or summary stands for (arrives in this tool result); only the room before the cleanup line "
+        "limits it. Part of a big block: B-x:<from>-<to> or B-x:<from>- (lines, 1-based); lines already in your context are skipped; "
+        "replace=<ids> drops the old copy (call and result). To see folded content again use LOD, do not re-read the file\n"
+        "DRP <ids>  drop what is no longer needed (for a stub the result lists what it hid); u=<real user ID> is optional. With u=, dropped blocks cannot be loaded/searched. "
+        "FLD keeps a stub; DRP does not.\n"
+        "SUM [c=<ids>] r=<ids> [focus]  a summary replaces the r blocks (c = read-only background)\n"
+        "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
+        "Keep a stub or focus within about 500 characters (hard limit 1500). "
+        "A tool call and its result are always handled together. Protection: system prompt; current/previous N real users "
+        "(fold in later turns); last K tool pairs (after more calls/next turn); active context_ops call. "
+        "Ops run at once; the result lists applied and rejected ops with reasons and the fill level. "
+        + _ID_OUTRO[style])
+
+
+TOOL_DESCRIPTION = tool_description("prefix")
+
+
+def tool_schema(style="prefix"):
+    """The ``context_ops`` tool schema for the block-ID rendering ``style``."""
+    return dict(TOOL_SCHEMA, description=tool_description(style))
+
 
 TOOL_SCHEMA = {
     "name": TOOL_NAME,
@@ -80,6 +105,8 @@ class EngineConfig:
       false = headline stubs), ``time_budget`` / ``loop_budget`` seconds for the summary calls of ``compress()`` / of a fold inside
       a tool loop, ``chunk_tokens`` largest input of one call, ``parallel`` calls at once, ``keep_task`` (the first real user
       message is not folded by the emergency ladder);
+    * ``id_style`` (``LYNX_BLOCKS_ID_STYLE``, default ``prefix``; ticket 1023): where the block ID is rendered, ``prefix`` (start of
+      every message), ``suffix`` (line ``\u27e6B-x\u27e7`` after every message) or ``tools_only`` (no ID on assistant messages);
     * ``sum_stub``: use the built-in :func:`stub_summariser` instead of the model call (``LYNX_BLOCKS_SUM_STUB=1``; development);
     * ``chars_per_token`` (``LYNX_BLOCKS_CHARS_PER_TOKEN``, default 4): characters per token of the own fill estimate
       (fill level, notices, ``context_ops`` report; the emergency ladder of ``compress()`` keeps its own 4);
@@ -97,6 +124,7 @@ class EngineConfig:
     emergency_in_loop: bool = DEFAULTS["emergency_in_loop"]
     sum_stub: bool = DEFAULTS["sum"]["stub"]
     chars_per_token: int = DEFAULTS["chars_per_token"]
+    id_style: str = DEFAULTS["id_style"]
     sum_model: str = DEFAULTS["sum"]["model"]
     sum_provider: str = DEFAULTS["sum"]["provider"]
     sum_timeout: float = DEFAULTS["sum"]["timeout"]
@@ -131,6 +159,7 @@ class EngineConfig:
         self.emergency_in_loop = values["emergency_in_loop"]
         self.sum_stub = values["sum"]["stub"]
         self.chars_per_token = values["chars_per_token"]
+        self.id_style = values["id_style"]
         self.sum_model = values["sum"]["model"]
         self.sum_provider = values["sum"]["provider"]
         self.sum_timeout = values["sum"]["timeout"]
@@ -198,7 +227,7 @@ def run_context_ops(store, session, args, messages, *, config, is_real_user_msg,
     results = apply_ops(store, session, ops, author="main_llm", turn=turn, protected=protected,
                         is_real_user=real_users, summariser=summariser, max_ids=config.limits.max_ids,
                         room_chars=_room_chars(config, context_length, before),
-                        loaded_to_frontier=False)
+                        loaded_to_frontier=False, complete_pairs=config.id_style == "tools_only")
     applied = sum(1 for r in results if r.status == "applied")
     lines = ["context_ops: %d applied, %d rejected" % (applied, len(results) - applied)]
     loaded = []

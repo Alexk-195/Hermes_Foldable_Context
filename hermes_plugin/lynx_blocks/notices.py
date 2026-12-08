@@ -57,7 +57,10 @@ SYNTAX_REMINDER = (
     "context_ops syntax, one op per line: FLD <ids> <stub you write> | SUM r=<ids> [focus] (a summary replaces the blocks) "
     "| LOD <ids> (part: B-x:<from>-<to>) | DRP <ids>; DRP is a normal way to remove what is no longer needed; u=<real user ID> is optional. "
     "With u=, the block cannot be loaded or searched. FLD keeps a stub; DRP does not. <ids> are B-a, B-a,B-b or "
-    "B-a..B-d. Do not write block IDs at the start of your replies. To see folded content again use LOD, do not re-read the file.")
+    "B-a..B-d. %s To see folded content again use LOD, do not re-read the file.")
+NO_ECHO = {"prefix": "Do not write block IDs at the start of your replies.",
+           "suffix": "Do not write block IDs in your replies.",
+           "tools_only": "Do not write block IDs at the start of your replies."}
 
 
 def line_tokens(config, window):
@@ -253,7 +256,7 @@ def build_notice(store, session, config, fill, window, level=None):
             lines.append("- %s  %s  %s" % (ids, _short(chars), first))
     else:
         lines.append("No foldable blocks are listed right now. Some blocks may become foldable later.")
-    lines.append(SYNTAX_REMINDER)
+    lines.append(SYNTAX_REMINDER % NO_ECHO.get(getattr(config, "id_style", "prefix"), NO_ECHO["prefix"]))
     return "\n".join(lines)
 
 

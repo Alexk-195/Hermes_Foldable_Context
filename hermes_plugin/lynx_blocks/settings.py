@@ -33,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "protect_users": 2,
     "protect_pairs": 3,
     "chars_per_token": 4,
+    "id_style": "tools_only",
     "sum": {"model": "", "provider": "", "timeout": 120.0, "max_tokens": 2000, "stub": False},
     "emergency": {"summaries": True, "time_budget": 90.0, "loop_budget": 30.0, "chunk_tokens": 30000, "parallel": 3,
                   "keep_task": True},
@@ -48,6 +49,7 @@ _ENVIRONMENT = {
     "protect_users": "LYNX_BLOCKS_PROTECT_USERS",
     "protect_pairs": "LYNX_BLOCKS_PROTECT_PAIRS",
     "chars_per_token": "LYNX_BLOCKS_CHARS_PER_TOKEN",
+    "id_style": "LYNX_BLOCKS_ID_STYLE",
     "sum.model": "LYNX_BLOCKS_SUM_MODEL",
     "sum.provider": "LYNX_BLOCKS_SUM_PROVIDER",
     "sum.timeout": "LYNX_BLOCKS_SUM_TIMEOUT",
@@ -60,6 +62,7 @@ _ENVIRONMENT = {
     "emergency.parallel": "LYNX_BLOCKS_EMERGENCY_PARALLEL",
     "emergency.keep_task": "LYNX_BLOCKS_EMERGENCY_KEEP_TASK",
 }
+_CHOICES = {"id_style": ("prefix", "suffix", "tools_only")}  # keep in step with message_blocks.ID_STYLES
 _FRACTIONS = {"cleanup_fraction", "emergency_fraction", "emergency_target", "notice_step"}
 _NONNEGATIVE = {"protect_users", "protect_pairs", "emergency.time_budget", "emergency.loop_budget"}
 _POSITIVE = {"chars_per_token", "sum.timeout", "sum.max_tokens", "emergency.chunk_tokens", "emergency.parallel", "ops.max_ops", "ops.max_ids",
@@ -183,6 +186,8 @@ def _valid_value(value, fallback, key, source):
         valid = value >= 0
     if valid and key in _POSITIVE:
         valid = value > 0
+    if valid and key in _CHOICES:
+        valid = value in _CHOICES[key]
     if key == "db":
         valid = valid and bool(value.strip())
     if not valid:

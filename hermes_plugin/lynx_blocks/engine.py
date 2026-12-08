@@ -33,7 +33,7 @@ from agent.context_engine import ContextEngine
 
 try:
     from . import compaction, emergency, message_blocks, notices
-    from .context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops, stub_summariser
+    from .context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops, stub_summariser, tool_schema
     from .summariser import LlmSummariser
     from .tree_store import Store, db_path_from_env
 except ImportError:  # loaded by file path without a package (see __init__.py)
@@ -41,7 +41,7 @@ except ImportError:  # loaded by file path without a package (see __init__.py)
     import emergency
     import message_blocks
     import notices
-    from context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops, stub_summariser
+    from context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops, stub_summariser, tool_schema
     from summariser import LlmSummariser
     from tree_store import Store, db_path_from_env
 
@@ -237,7 +237,8 @@ class LynxBlocksEngine(ContextEngine):
             return None
         self._fold_in_loop(conversation_messages)
         out = message_blocks.build_request(self.store(), self.session_id, request_messages, conversation_messages,
-                                           known=self._known, turn=None, rendered=self._rendered)
+                                           known=self._known, turn=None, rendered=self._rendered,
+                                           id_style=self.config.id_style)
         if out is not None:
             self._last_rendered_size = sum(len(message_blocks.content_text(m.get("content"))) for m in out)
         return out
@@ -344,7 +345,7 @@ class LynxBlocksEngine(ContextEngine):
     # ------------------------------------------------------------------ tool
 
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
-        return [TOOL_SCHEMA]
+        return [tool_schema(self.config.id_style)]
 
     def handle_tool_call(self, name: str, args: Dict[str, Any], **kwargs) -> str:
         self._refresh_config()

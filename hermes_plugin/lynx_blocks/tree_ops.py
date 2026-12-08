@@ -82,7 +82,7 @@ class _Call:
     """State of one apply_ops call: the working frontier and the limits."""
 
     def __init__(self, store, tx, session, frontier, protected, is_real_user, summariser, max_ids,
-                 room_chars, pool, presums=None, loaded_to_frontier=True):
+                 room_chars, pool, presums=None, loaded_to_frontier=True, complete_pairs=False):
         self.store, self.tx, self.session = store, tx, session
         self.presums = presums or {}  # id(SumOp) -> result of presummarize
         self.pool = pool  # kind -> reserved block numbers not yet used
@@ -99,6 +99,7 @@ class _Call:
         self.call_loads = []  # (source, first line, last line, loaded block) of earlier LOD ops of this call
         self._tool_leaves = None
         self.loaded_to_frontier = loaded_to_frontier
+        self.complete_pairs = complete_pairs
 
     def take(self, kind):
         """A reserved block number for a new node (reserved before the transaction, one per FLD/SUM/LOD op)."""
@@ -162,7 +163,15 @@ class _Call:
         return text + ")"
 
     def check_removable(self, ids, what):
-        """Protection and tool pairs for blocks that leave the context (``ids`` are all in the context)."""
+        """Protection and tool pairs for blocks that leave the context (``ids`` are all in the context). Returns the blocks
+        to remove: ``ids``, plus (with ``complete_pairs``, ticket 1023) the other members of their tool pairs that are in the
+        context, in context order; otherwise a missing pair member is a rejection."""
+        if self.complete_pairs:
+            on, chosen = set(self.frontier), set(ids)
+            extra = {m for b in ids for m in self.store.pair_group(b) if m in on} - chosen
+            if extra:
+                pos = {b: i for i, b in enumerate(self.frontier)}
+                ids = sorted(chosen | extra, key=pos.__getitem__)
         grouped = {}
         for block in ids:
             reason = self.protected_reasons.get(block)
@@ -177,6 +186,7 @@ class _Call:
             if missing:
                 raise _Reject("%s: tool call and result must be handled together, %s missing in %s"
                               % (_name(b), _names(missing), what))
+        return list(ids)
 
     def replace_in_frontier(self, removed, new_block):
         """New frontier: ``new_block`` at the place of the first removed node, the others gone (``None``: all gone)."""
@@ -202,7 +212,7 @@ class _Call:
 
     def fold(self, op, op_id):
         ids = self.resolve(op.ids, True, "FLD")
-        self.check_removable(ids, "FLD")
+        ids = self.check_removable(ids, "FLD")
         new = self.tx.new_block(self.take("fold"), op.text, op_id)
         for i, b in enumerate(ids):
             self.tx.add_edge(new, b, "fold", i, op_id)
@@ -222,7 +232,7 @@ class _Call:
             err = self.readable(b)
             if err:
                 raise _Reject("c= %s: %s" % (_name(b), err))
-        self.check_removable(r, "SUM")
+        r = self.check_removable(r, "SUM")
         return r, c, [self.store.render_block(b) for b in c], [self.store.render_block(b) for b in r]
 
     def presummarize(self, op):
@@ -271,7 +281,7 @@ class _Call:
 
     def drop(self, op, op_id):
         ids = self.resolve(op.ids, True, "DRP")
-        self.check_removable(ids, "DRP")
+        ids = self.check_removable(ids, "DRP")
         if op.u is not None:
             if op.u in ids:
                 raise _Reject("u= %s is itself dropped by this op" % _name(op.u))
@@ -347,7 +357,7 @@ class _Call:
         skipped, notes = [], []
         replace = self.resolve(op.r, True, "replace=") if op.r else []
         if replace:  # same rules as DRP; an invalid replace= rejects the whole op, nothing is loaded
-            self.check_removable(replace, "LOD replace=")
+            replace = self.check_removable(replace, "LOD replace=")
         wanted = {}  # block -> [(first, last)] in written order of the first mention
 
         def want(b, first, last):
@@ -503,7 +513,7 @@ def _parsed(op):
 
 def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=(), is_real_user=None,
               summariser=None, max_ids=DEFAULT_LIMITS.max_ids,
-              room_chars=None, loaded_to_frontier=True):
+              room_chars=None, loaded_to_frontier=True, complete_pairs=False):
     """Apply parsed ops (output of ``ops_parser.parse_ops``, :class:`LineError` entries included) in order, in one
     transaction; returns one :class:`OpResult` per entry. Every entry is logged in ``ops``.
 
@@ -513,7 +523,8 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
     ``room_chars``: room left before the cleanup line, the only LOD limit (None = no limit; ticket 1020 removed the per-call
     limit); sizes are rendered characters. ``loaded_to_frontier``: a LOD result block is appended to the frontier (default); with
     False it is only recorded (file, ``loaded_from`` edges, ``OpResult.content``) and the caller delivers the text itself
-    (ticket 1015: the ``context_ops`` tool result row carries the content and is the leaf). An exception (storage problem)
+    (ticket 1015: the ``context_ops`` tool result row carries the content and is the leaf). ``complete_pairs`` (ticket 1023, id style
+    ``tools_only``: the call has no ID the model sees): a tool call and its result are removed together when only one is named. An exception (storage problem)
     rolls the whole call back.
     """
     results = []
@@ -533,7 +544,7 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
                     presums[id(op)] = pre
     with store.transaction(numbers) as tx:
         call = _Call(store, tx, session, store.frontier(session), protected, is_real_user, summariser, max_ids,
-                     room_chars, pool, presums, loaded_to_frontier)
+                     room_chars, pool, presums, loaded_to_frontier, complete_pairs)
         fill = store._fill(call.frontier)
         for op in ops:
             op_id = tx.next_op_id()

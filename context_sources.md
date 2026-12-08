@@ -36,6 +36,7 @@ file:./hermes_plugin/lynx_blocks/tests/test_context_ops_tool.py:End-to-end tests
 file:./hermes_plugin/lynx_blocks/tests/test_emergency_engine.py:Engine and hook level tests of ticket 1024 (need Hermes): compress() and select_context emergency folds as summaries with usage rows and fallback, settings of the emergency section, re-read hint in transform_tool_result, LOD advice in tool description and notice
 file:./hermes_plugin/lynx_blocks/tests/test_emergency_summaries.py:Tests of ticket 1024 (pure): headlines of leaves, emergency folds as summary nodes with headline-stub fallback, chunking and time budget, task kept, in-loop fold, DRP of stubs lists hidden headlines, re-read hint
 file:./hermes_plugin/lynx_blocks/tests/test_engine.py:Engine tests that import Hermes (run with the Hermes test environment): select_context through the host call site, context_ops end to end on a scripted provider, clone sees folds, usage rows, real user helper
+file:./hermes_plugin/lynx_blocks/tests/test_id_style.py:Tests of ticket 1023: block ID rendering styles (prefix, suffix, tools_only), echo stripping at both ends, tool description per style, final-reply hook, addressing assistant blocks without their own ID
 file:./hermes_plugin/lynx_blocks/tests/test_message_blocks.py:Tests of message_blocks: leaf registration by message_uid, deterministic request rendering, fold stubs, replay data, role structure, fail-open cases, protection sets
 file:./hermes_plugin/lynx_blocks/tests/test_notices.py:Pure tests of ticket 1017: cleanup notice once per crossing (turn start and tool loop, state in the database), notice text, echo stripping, SUM through a fake ctx.llm with failure and timeout paths
 file:./hermes_plugin/lynx_blocks/tests/test_notices_hermes.py:Tests of ticket 1017 that import Hermes: notice through the real pre_llm_call collector and transform_tool_result hook, injection never changes sent bytes, engine re-arm and SUM through a fake ctx.llm, register(ctx) wiring
@@ -52,4 +53,5 @@ file:./hermes_plugin/lynx_blocks/tree_store.py:Knowledge tree storage: machine-w
 file:./pytest.ini:
 folder:./scripts:# Various scripts related to the project
 file:./scripts/build_context.py:Basic functionality for building context. Classes Context and FileDirInfo
+file:./scripts/echo_rate.py:Measures the block-ID echo rate of dev Hermes sessions (ticket 1023): assistant rows that contain a block-ID marker in state.db plus "Discarding bare tool-call marker" lines of agent.log
 file:./scripts/outline.py:Prints the structure outline (types, methods, line ranges, summary comments) of source files: javadoc doclet for .java, universal-ctags plus comment extraction for the rest

@@ -176,11 +176,11 @@ def test_notice_does_not_equate_protected_blocks_with_no_candidates(store):
     assert "everything left is protected" not in text
 
 
-def test_strip_echo_only_valid_ids_at_the_start():
+def test_strip_echo_only_at_the_start():
     a, b = bid(5), bid(77)
     assert message_blocks.strip_echo("[%s] hello" % a) == "hello"
     assert message_blocks.strip_echo("[%s] [%s]\nhello" % (a, b)) == "hello"
-    assert message_blocks.strip_echo("[B-ZZZZ] not a valid id") == "[B-ZZZZ] not a valid id"  # wrong check character
+    assert message_blocks.strip_echo("[B-ZZZZ] not a valid id") == "not a valid id"  # invented ID: an echo too (ticket 1023)
     assert message_blocks.strip_echo("see [%s] here" % a) == "see [%s] here" % a  # not at the start
     assert message_blocks.strip_echo("no tag") == "no tag" and message_blocks.strip_echo(None) is None
 

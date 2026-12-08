@@ -14,9 +14,9 @@ to. Models copy a pattern they see at the start of every message.
   deterministic and cache-stable; strip echoed markers on registration as today.
 
 ## Acceptance Criteria
-- [ ] Echo rate measured for at least two variants, documented with numbers
-- [ ] Chosen variant implemented; the model can still address every block it needs (test)
-- [ ] All existing tests still pass
+- [x] Echo rate measured for at least two variants, documented with numbers
+- [x] Chosen variant implemented; the model can still address every block it needs (test)
+- [x] All existing tests still pass
 
 ## Related Tickets
 - Blocks: -

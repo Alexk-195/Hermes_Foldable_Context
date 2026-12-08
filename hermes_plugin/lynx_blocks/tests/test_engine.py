@@ -21,7 +21,7 @@ SID = "20261208_000000_eng"
 
 
 def make_engine(**kw):
-    eng = LynxBlocksEngine(config=EngineConfig(**kw), summariser=lambda c, r, f: "tiny summary")
+    eng = LynxBlocksEngine(config=EngineConfig(**dict({"id_style": "prefix"}, **kw)), summariser=lambda c, r, f: "tiny summary")
     eng.bind_session_state(session_db=object(), session_id=SID)
     eng.update_model("test/model", 100000)
     return eng
@@ -203,3 +203,25 @@ def test_injected_user_rows_are_not_counted_as_real_user_messages(lynx_blocks_db
     assert "protected" in host.tool("FLD %s x" % ids[-1])
     assert "1 applied" in host.tool("FLD %s x" % ids[6])  # the summary row is not a real user message
     assert "1 applied" in host.tool("FLD %s x" % ids[0])
+
+
+def test_tools_only_default_through_the_host_call_site(lynx_blocks_db):
+    """Ticket 1023: the default style gives assistant rows no ID, the model folds a tool pair by naming the result only,
+    and the tool schema the engine offers describes that."""
+    eng = LynxBlocksEngine(config=EngineConfig(keep_users=0, keep_pairs=0), summariser=lambda c, r, f: "x")
+    eng.bind_session_state(session_db=object(), session_id=SID)
+    eng.update_model("test/model", 100000)
+    assert eng.config.id_style == "tools_only"
+    assert "your own messages carry none" in eng.get_tool_schemas()[0]["description"]
+    host = Host(eng)
+    host.conv.user("go")
+    host.conv.call(name="read", result="file text")
+    host.conv.assistant("done")
+    host.conv.user("next")
+    req = host.request()
+    assert req[1]["content"].startswith("[B-") and req[3]["content"].startswith("[B-")
+    assert "B-" not in req[2]["content"] and "B-" not in req[4]["content"]  # assistant rows: no ID
+    result_id = req[3]["content"].split("]")[0][1:]
+    assert "1 applied" in host.tool("FLD %s read stub" % result_id)
+    after = host.request()
+    assert any("read stub" in m["content"] for m in after) and not any("file text" in m["content"] for m in after)

@@ -21,11 +21,13 @@ from pathlib import Path
 
 try:
     from . import headlines, notices
+    from .message_blocks import strip_echo
     from .context_ops_tool import TOOL_NAME, EngineConfig
     from .tree_store import Store, db_path_from_env
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import headlines
     import notices
+    from message_blocks import strip_echo
     from context_ops_tool import TOOL_NAME, EngineConfig
     from tree_store import Store, db_path_from_env
 
@@ -61,6 +63,16 @@ class LynxHooks:
             log.warning("cleanup notice at turn start failed", exc_info=True)
             return None
         return {"context": text} if text else None
+
+    def transform_llm_output(self, response_text=None, **kwargs):
+        """Final reply of a turn (Hermes calls this once, before the reply is shown or stored; ticket 1023): the text without
+        an echoed block ID at its start or end, or None (leave unchanged). Hermes ignores an empty replacement, so a reply that
+        is nothing but a block ID cannot be blanked from here; it is not changed. Replies of tool-call turns never pass this
+        hook (Hermes itself drops a bare ``[x]`` marker beside a tool call before storing it)."""
+        if not isinstance(response_text, str):
+            return None
+        clean = strip_echo(response_text)
+        return clean if clean and clean != response_text else None
 
     def transform_tool_result(self, tool_name=None, result=None, session_id=None, args=None, **kwargs):
         """Tool loop: the result with the re-read hint (ticket 1024: a file whose earlier read is folded) and the cleanup notice
