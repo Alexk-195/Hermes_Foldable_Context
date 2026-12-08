@@ -40,6 +40,7 @@ file:./hermes_plugin/lynx_blocks/tests/test_report.py:Test of report.py (ticket 
 file:./hermes_plugin/lynx_blocks/tests/test_settings.py:Tests for lynx_blocks settings precedence, YAML loading, validation, file reload, and database path independence
 file:./hermes_plugin/lynx_blocks/tests/test_summariser_extra.py:Supplemental tests of SUM message assembly and prompt constraints
 file:./hermes_plugin/lynx_blocks/tests/test_test_setup.py:Checks the pytest setup itself: tests get a temporary LYNX_BLOCKS_DB, never the machine-wide database
+file:./hermes_plugin/lynx_blocks/tests/test_tool_loop_hermes.py:Ticket 1022 end to end against the real Hermes AIAgent: a scripted long single turn (many tool calls, nobody calls context_ops) grows past the cleanup and emergency lines; notices per step, emergency folds inside the loop, fill back below the target; and the Hermes attempt cap that was the root cause
 file:./hermes_plugin/lynx_blocks/tests/test_tree_ops.py:Tests of tree_ops: FLD LOD DRP SUM applied and rejected, group folds, ranges in frontier order, protection, tool pairs, size limits, tree walk, frontier history
 file:./hermes_plugin/lynx_blocks/tests/test_tree_store.py:Tests of tree_store: schema, WAL, block files, append-only guarantees, no content in the database, parallel threads and processes, broken blocks
 file:./hermes_plugin/lynx_blocks/tree_ops.py:Semantics of the context_ops ops on the knowledge tree: apply_ops runs FLD LOD DRP SUM in one transaction with per-op validation and results

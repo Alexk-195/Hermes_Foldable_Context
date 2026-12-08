@@ -149,8 +149,13 @@ class Report:
                 r["api_call"], stamp(r["created_at"]), pt, fillp, cr, cw, hit, r["op_id"] if r["op_id"] is not None else "-", first))
         while ni < len(notes):
             n = notes[ni]
-            out.append("     %8s  -- %s" % (stamp(n["created_at"]), "re-armed (fill below the line again)" if n["kind"] == "rearm"
-                                    else "cleanup NOTICE (%s): fill %s tokens, line %s" % (n["place"], n["fill_tokens"], n["line_tokens"])))
+            if n["kind"] == "rearm":
+                what = ("re-armed (fill below the line again)" if not n.get("step")
+                        else "step lowered to %d (fill below the earlier step)" % n["step"])
+            else:
+                what = "cleanup NOTICE (%s%s): fill %s tokens, line %s" % (
+                    n["place"], ", step %d" % n["step"] if n.get("step") and n["step"] > 1 else "", n["fill_tokens"], n["line_tokens"])
+            out.append("     %8s  -- %s" % (stamp(n["created_at"]), what))
             ni += 1
         if rows:
             out.append("total prompt tokens %d, cache read %d (%.1f%%), cache write %d" % (

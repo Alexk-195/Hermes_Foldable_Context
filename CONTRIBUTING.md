@@ -83,6 +83,8 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `cleanup_fraction` | `LYNX_BLOCKS_CLEANUP_FRACTION` | `0.65` | Cleanup-notice threshold; `0` disables notices. |
 | `emergency_fraction` | `LYNX_BLOCKS_EMERGENCY_FRACTION` | `0.90` | Emergency-folding threshold. |
 | `emergency_target` | `LYNX_BLOCKS_EMERGENCY_TARGET` | `0.50` | Target fill after emergency folding. |
+| `notice_step` | `LYNX_BLOCKS_NOTICE_STEP` | `0.10` | Above the cleanup line the notice repeats after every further share of the window (once per step, more urgent each time); `0` = one notice per crossing. |
+| `emergency_in_loop` | `LYNX_BLOCKS_EMERGENCY_IN_LOOP` | `true` | `select_context` folds above the emergency line before each request, also inside a tool loop. |
 | `protect_users` | `LYNX_BLOCKS_PROTECT_USERS` | `2` | Previous real user messages protected from edits. |
 | `protect_pairs` | `LYNX_BLOCKS_PROTECT_PAIRS` | `3` | Newest tool pairs of the running turn protected from edits. |
 | `chars_per_token` | `LYNX_BLOCKS_CHARS_PER_TOKEN` | `4` | Characters per token in the engine's own fill estimate. |

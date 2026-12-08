@@ -340,6 +340,47 @@ def _strip(m):
     return {k: v for k, v in m.items() if k != "_db_persisted"}
 
 
+def fold_for_request(store, session, messages, *, config, is_real_user, known=None, estimate=default_estimate,
+                     line_tokens=0, target_tokens=0, overhead_tokens=0):
+    """Emergency folds without a commit, for the request about to be built (ticket 1022). Returns the number of new inner nodes.
+
+    Above the emergency line (``line_tokens``, own fill-aware size plus ``overhead_tokens``) the oldest unprotected units
+    are folded until the size is at ``target_tokens`` (the same units, protection and stubs as the ladder of
+    :func:`compress_rows`: all but the last K tool pairs of the running turn, nothing of the newest N real user messages).
+    The folds are ``ops`` rows like any other, so ``select_context`` renders them into this very request; the stored rows
+    are written later by the normal durable commit. This is what keeps a long tool loop below the line: Hermes' own
+    compression passes in a turn are capped (``compression.max_attempts``, 3) and every one of them counts, ours does not.
+    """
+    if not line_tokens:
+        return 0
+    turn = sum(1 for m in messages if is_real_user(m))
+    by_uid = register_messages(store, session, messages, turn, known)
+
+    def own_tokens():
+        return store.fill_chars(session) // config.chars_per_token + overhead_tokens
+
+    if own_tokens() <= line_tokens:
+        return 0
+    state = _State(store, session, messages, by_uid, store.render(session))
+    protected = protected_blocks(messages, by_uid, is_real_user, config.keep_users, config.keep_pairs)
+    made = 0
+    for _ in range(ROUNDS):
+        own = own_tokens()
+        if target_tokens and own <= target_tokens:
+            break
+        goals = dict(goal_own=max(0, own - target_tokens) if target_tokens else 0, goal_stored=0, estimate=estimate)
+        new = _fold_round(store, session, state, protected, turn, is_real_user, chars_per_token=config.chars_per_token,
+                          leaf=True, **goals)
+        if not new:  # no leaf left (or none worth folding): group-fold the stubs
+            new = _fold_round(store, session, state, protected, turn, is_real_user,
+                              chars_per_token=config.chars_per_token, leaf=False, **goals)
+        if not new:
+            break
+        made += new
+        state = _State(store, session, messages, by_uid, store.render(session))
+    return made
+
+
 def _fold_round(store, session, state, protected, turn, is_real_user, *, goal_own, goal_stored, estimate,
                 chars_per_token, leaf):
     """Fold the oldest foldable blocks until the planned savings reach the goals (token estimates); returns the number of

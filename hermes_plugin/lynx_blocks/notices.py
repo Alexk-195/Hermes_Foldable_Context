@@ -19,12 +19,20 @@ at turn start, the tool result in a loop). Otherwise the own estimate plus ``ext
 usage row there is no overhead and no window: no notice.
 
 **Once per crossing.** The state is the table ``notices`` (append-only, shared by all engine instances): the newest row
-of the session is ``notice`` (given; the fill has not been seen below the line since) or ``rearm`` (it has). A notice is
-given only when there is no row or the newest one is ``rearm``, and the row is written in one transaction against the
+of the session is ``notice`` (given; the fill has not been seen below the line since) or ``rearm`` (it has). The first
+notice is given only when there is no row or the newest one is ``rearm`` (further steps: see below), and the row is written in one transaction against the
 id the decision was based on, so two instances never both notify. :func:`observe` writes ``rearm`` whenever the fill
 is below the line while the newest row is ``notice``. Only reliable observations re-arm: the engine calls it after every
 response (real ``prompt_tokens``) and after every ``context_ops`` call (own size). The hooks never re-arm: inside a tool
 loop their estimate lacks the results of the same step that are not registered yet, and a too low figure would notify twice.
+
+**Steps (ticket 1022).** Above the line the notice is repeated in steps of ``notice_step`` x window (default 10 % of the
+window): ``level`` 1 is the crossing of the line, level 2 the first further step, and so on (:func:`notice_level`). The
+newest ``notices`` row carries the level reached (column ``step``; older rows: 1 for ``notice``, 0 for ``rearm``). A
+notice is given only when the level is higher than the one on that row, so there is at most one notice per step, and
+each one is worded more urgently and lists the largest foldable blocks again (:func:`build_notice`). :func:`observe`
+writes a ``rearm`` row with the lower level when the fill falls back (below the line: level 0, the next crossing
+notifies again; to a lower step: that step is notified again only after the fill climbs past it).
 
 **Candidates** (:func:`candidates`): from the database alone (the tool-loop hook has no message list). Protection is
 approximated like :func:`message_blocks.protected_blocks`: the newest ``keep_users + 1`` user leaves and the newest
@@ -83,11 +91,34 @@ def fill_tokens(store, session, config, extra_chars=0):
     return chars // cpt + overhead_tokens(store, session, usage, cpt) + extra, "own"
 
 
+def step_tokens(config, window):
+    """Size of one notice step in tokens (0 = no repeated notices)."""
+    step = getattr(config, "notice_step", 0) or 0
+    return int(step * window) if window and step > 0 else 0
+
+
+def notice_level(fill, line, step):
+    """0 below the line, 1 from the line up to one step above it, 2 for the next step, and so on (always 1 without steps)."""
+    if not line or fill is None or fill < line:
+        return 0
+    return 1 + int((fill - line) // step) if step else 1
+
+
+def _reached(row):
+    """The notice level a ``notices`` row stands for (0 without a row)."""
+    if not row:
+        return 0
+    if row.get("step") is not None:
+        return int(row["step"])
+    return 1 if row["kind"] == "notice" else 0
+
+
 def observe(store, session, config, window=None, fill=None):
-    """Re-arm: write ``rearm`` if the newest notice row is a ``notice`` and the fill is below the line now.
+    """Re-arm: write ``rearm`` if the fill is below the level the newest notice row stands for (below the line: level 0).
     Returns True only when the store commits a re-arm row. Storage errors propagate; observation-only callers catch them."""
     last = store.last_notice(session)
-    if not last or last["kind"] != "notice":
+    reached = _reached(last)
+    if not reached:
         return False
     window = window or store.last_window(session)
     line = line_tokens(config, window)
@@ -95,9 +126,12 @@ def observe(store, session, config, window=None, fill=None):
         return False
     if fill is None:
         fill, _ = fill_tokens(store, session, config)
-    if fill is None or fill >= line:
+    if fill is None:
         return False
-    return store.add_notice(session, "rearm", None, fill, line, window, only_after=last["id"])
+    level = notice_level(fill, line, step_tokens(config, window))
+    if level >= reached:
+        return False
+    return store.add_notice(session, "rearm", None, fill, line, window, only_after=last["id"], step=level)
 
 
 _LABEL = re.compile(r"^\[[^\]]*\]\s*")
@@ -171,17 +205,45 @@ def _short(chars):
     return "%.1fk chars" % (chars / 1000.0) if chars >= 1000 else "%d chars" % chars
 
 
-def build_notice(store, session, config, fill, window):
-    """The text of the cleanup notice (fill level, largest foldable blocks, syntax reminder)."""
+URGENCY = (
+    "Before you carry on with the task, call the context_ops tool once to tidy up: fold finished work into short stubs "
+    "(FLD), summarise (SUM), or drop what is no longer needed (DRP); one call may hold several ops. Then continue.",
+    "REMINDER: the context kept growing after the first notice. Call context_ops now, before the next tool call, and fold "
+    "the largest finished blocks below (FLD) or drop them (DRP). Then continue.",
+    "URGENT: the context is still growing and the cleanup has not happened. Your next call must be context_ops: fold or "
+    "drop the largest blocks below. Do not read or fetch anything else first.",
+)
+EMERGENCY_WARNING = (
+    "At %g%% of the window the system folds the oldest blocks itself, with short generated stubs and without a summary; "
+    "choosing what to fold or drop yourself keeps what you still need.")
+
+
+def notices_in_cycle(store, session):
+    """Notices given since the fill was last seen below the line (rows after the newest ``rearm`` with step 0)."""
+    count = 0
+    for row in store.conn.execute("SELECT kind, step FROM notices WHERE session = ? ORDER BY id DESC", (session,)):
+        if row["kind"] == "rearm" and not row["step"]:
+            break
+        count += row["kind"] == "notice"
+    return count
+
+
+def build_notice(store, session, config, fill, window, level=None):
+    """The text of the cleanup notice (fill level, largest foldable blocks, syntax reminder). ``level``: how many notices
+    this one is since the fill was last below the line (1 = the first; default: this one comes after the ones in the
+    database): every one is worded more urgently than the one before."""
+    if level is None:
+        level = notices_in_cycle(store, session) + 1
     pct = round(100.0 * fill / window, 1) if window else 0
-    head = ("[SYSTEM NOTICE - context cleanup] Your context is about %g%% full (about %d of %d tokens); the cleanup line is "
-            "%g%%. Before you carry on with the task, call the context_ops tool once to tidy up: fold finished work into "
-            "short stubs (FLD), summarise (SUM), or drop what is no longer needed (DRP); one call may hold several ops. "
-            "Then continue. Do not mention "
-            "this notice to the user."
-            % (pct, fill, window, round(config.cleanup_fraction * 100, 2)))
-    cands = candidates(store, session, config)
+    urgency = URGENCY[min(max(level, 1), len(URGENCY)) - 1]
+    title = "context cleanup" if level <= 1 else "context cleanup, reminder %d" % (level - 1)
+    head = ("[SYSTEM NOTICE - %s] Your context is about %g%% full (about %d of %d tokens); the cleanup line is %g%%. %s "
+            "Do not mention this notice to the user."
+            % (title, pct, fill, window, round(config.cleanup_fraction * 100, 2), urgency))
     lines = [head]
+    if level > 1 and getattr(config, "emergency_fraction", 0):
+        lines.append(EMERGENCY_WARNING % round(config.emergency_fraction * 100, 2))
+    cands = candidates(store, session, config)
     if cands:
         lines.append("Largest foldable blocks (ID, size, first line):")
         for ids, chars, first in cands:
@@ -208,9 +270,12 @@ def check_notice(store, session, config, place, extra_chars=0, window=None):
     fill, _ = fill_tokens(store, session, config, extra_chars)
     if fill is None or fill < line:
         return None
+    level = notice_level(fill, line, step_tokens(config, window))
     last = store.last_notice(session)
-    if last and last["kind"] == "notice":
-        return None
-    if not store.add_notice(session, "notice", place, fill, line, window, only_after=last["id"] if last else 0):
+    if level <= _reached(last):
+        return None  # this step was notified already
+    wording = notices_in_cycle(store, session) + 1  # counted before this row is written
+    if not store.add_notice(session, "notice", place, fill, line, window, only_after=last["id"] if last else 0,
+                            step=level):
         return None  # another instance gave it first
-    return build_notice(store, session, config, fill, window)
+    return build_notice(store, session, config, fill, window, wording)

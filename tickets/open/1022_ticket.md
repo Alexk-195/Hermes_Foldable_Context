@@ -24,10 +24,10 @@ tool results. Details: `1018_ticket_result.md`.
    the loop, fill brought back below the target.
 
 ## Acceptance Criteria
-- [ ] Root cause documented with evidence
-- [ ] Inside a tool loop the fill never stays above the emergency line for more than one tool round (test)
-- [ ] Notices repeat per step above the cleanup line, once per step (test)
-- [ ] All existing tests still pass
+- [x] Root cause documented with evidence
+- [x] Inside a tool loop the fill never stays above the emergency line for more than one tool round (test)
+- [x] Notices repeat per step above the cleanup line, once per step (test)
+- [x] All existing tests still pass
 
 ## Related Tickets
 - Blocks: -

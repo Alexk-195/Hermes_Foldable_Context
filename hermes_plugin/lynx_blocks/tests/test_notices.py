@@ -120,7 +120,7 @@ def test_notice_in_a_tool_loop_appends_to_the_new_result_only(store):
 def test_turn_start_notice_is_not_repeated_in_the_loop(store):
     fill_session(store)
     usage(store, 700)
-    hooks = LynxHooks(cfg())
+    hooks = LynxHooks(cfg(notice_step=0))  # without steps: one notice per crossing
     assert hooks.pre_llm_call(session_id=S, user_message="go")
     assert hooks.transform_tool_result(tool_name="read_file", result="r" * 5000, session_id=S) is None
 
@@ -357,3 +357,83 @@ def test_own_estimate_after_a_fold_keeps_the_system_prompt_in_the_overhead(store
     tokens, source = notices.fill_tokens(store, S, cfg())
     assert source == "own" and abs(tokens - (9000 - (before - store.fill_chars(S)) // 4)) <= 1
     assert tokens > 5000  # not the ~1k of the bare frontier
+
+
+# ---------------------------------------------------------------------------------------------- steps (ticket 1022)
+
+def test_notice_levels_follow_the_steps_above_the_line():
+    assert [notices.notice_level(f, 500, 100) for f in (0, 499, 500, 599, 600, 799, 800)] == [0, 0, 1, 1, 2, 3, 4]
+    assert notices.notice_level(5000, 500, 0) == 1  # no steps: a single notice per crossing
+    assert notices.notice_level(None, 500, 100) == 0
+
+
+def test_notice_repeats_once_per_step_with_more_urgent_wording(store):
+    fill_session(store)
+    hooks = LynxHooks(cfg(notice_step=0.1))  # line 500 tokens, step 100 tokens
+    usage(store, 450)
+    assert hooks.pre_llm_call(session_id=S, user_message="x") is None
+    texts = []
+    for tokens in (520, 560, 610, 640, 700, 705, 905):  # levels 1, 1, 2, 2, 3, 3, 5
+        usage(store, tokens)
+        out = hooks.pre_llm_call(session_id=S, user_message="x")
+        texts.append(out["context"] if out else None)
+    given = [t for t in texts if t]
+    assert [t is not None for t in texts] == [True, False, True, False, True, False, True]
+    rows = store.conn.execute("SELECT kind, step FROM notices ORDER BY id").fetchall()
+    assert [(r["kind"], r["step"]) for r in rows] == [("notice", 1), ("notice", 2), ("notice", 3), ("notice", 5)]
+    assert "reminder" not in given[0] and "REMINDER" not in given[0]
+    assert "reminder 1" in given[1] and "REMINDER" in given[1]
+    assert "reminder 2" in given[2] and "URGENT" in given[2]
+    assert "URGENT" in given[3]
+    for text in given:
+        assert "Largest foldable blocks" in text
+    assert "folds the oldest blocks itself" in given[1] and "folds the oldest blocks itself" not in given[0]
+    # a later step lists the largest blocks of the moment
+    assert given[0] != given[3]
+
+
+def test_notice_steps_come_from_the_database_and_are_given_once_across_instances(store):
+    fill_session(store)
+    usage(store, 700)  # level 3
+    a, b = LynxHooks(cfg()), LynxHooks(cfg())
+    assert a.pre_llm_call(session_id=S, user_message="x") and b.pre_llm_call(session_id=S, user_message="x") is None
+    usage(store, 800)  # level 4
+    assert b.pre_llm_call(session_id=S, user_message="x") and a.pre_llm_call(session_id=S, user_message="x") is None
+
+
+def test_observe_lowers_the_step_and_a_step_is_given_again_only_after_it_was_left(store):
+    fill_session(store)
+    hooks = LynxHooks(cfg(notice_step=0.1))
+    usage(store, 700)  # level 3
+    assert hooks.pre_llm_call(session_id=S, user_message="x")
+    usage(store, 560)  # level 1 after some folding: observed, the step is lowered, not fully re-armed
+    assert notices.observe(store, S, cfg(notice_step=0.1), WINDOW)
+    last = store.last_notice(S)
+    assert (last["kind"], last["step"]) == ("rearm", 1)
+    assert notices.observe(store, S, cfg(notice_step=0.1), WINDOW) is False
+    usage(store, 590)
+    assert hooks.pre_llm_call(session_id=S, user_message="x") is None  # still level 1
+    usage(store, 640)  # level 2: the next step notifies
+    assert hooks.pre_llm_call(session_id=S, user_message="x")
+    usage(store, 400)  # below the line: fully re-armed
+    assert notices.observe(store, S, cfg(notice_step=0.1), WINDOW)
+    assert store.last_notice(S)["step"] == 0
+
+
+def test_notice_step_zero_gives_one_notice_per_crossing(store):
+    fill_session(store)
+    hooks = LynxHooks(cfg(notice_step=0))
+    usage(store, 520)
+    assert hooks.pre_llm_call(session_id=S, user_message="x")
+    usage(store, 900)
+    assert hooks.pre_llm_call(session_id=S, user_message="x") is None
+
+
+def test_older_notice_rows_without_a_step_count_as_level_one(store):
+    fill_session(store)
+    store.add_notice(S, "notice", "tool_loop", 520, 500, WINDOW)  # a row written before ticket 1022: no step
+    hooks = LynxHooks(cfg(notice_step=0.1))
+    usage(store, 540)
+    assert hooks.pre_llm_call(session_id=S, user_message="x") is None
+    usage(store, 620)
+    assert hooks.pre_llm_call(session_id=S, user_message="x")

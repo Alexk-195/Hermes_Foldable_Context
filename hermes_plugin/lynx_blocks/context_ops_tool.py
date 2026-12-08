@@ -77,6 +77,11 @@ class EngineConfig:
       ``update_model`` sets ``threshold_tokens`` (``LYNX_BLOCKS_EMERGENCY_FRACTION``, default 0.90);
     * ``emergency_target``: share of the window the emergency ladder of ``compress()`` folds down to
       (``LYNX_BLOCKS_EMERGENCY_TARGET``, default 0.50);
+    * ``notice_step`` (``LYNX_BLOCKS_NOTICE_STEP``, default 0.10): above the cleanup line the notice is repeated after every
+      further ``notice_step`` x window of fill, once per step, worded more urgently each time (0 = no repeats);
+    * ``emergency_in_loop`` (``LYNX_BLOCKS_EMERGENCY_IN_LOOP``, default true): ``select_context`` itself runs the emergency
+      fold before a request is built when the fill is above the emergency line, so a long tool loop is held down without
+      Hermes' per-turn compression attempts (ticket 1022);
     * ``sum_stub``: use the built-in :func:`stub_summariser` instead of the model call (``LYNX_BLOCKS_SUM_STUB=1``; development);
     * ``chars_per_token`` (``LYNX_BLOCKS_CHARS_PER_TOKEN``, default 4): characters per token of the own fill estimate
       (fill level, notices, ``context_ops`` report; the emergency ladder of ``compress()`` keeps its own 4);
@@ -91,6 +96,8 @@ class EngineConfig:
     cleanup_fraction: float = DEFAULTS["cleanup_fraction"]
     emergency_fraction: float = DEFAULTS["emergency_fraction"]
     emergency_target: float = DEFAULTS["emergency_target"]
+    notice_step: float = DEFAULTS["notice_step"]
+    emergency_in_loop: bool = DEFAULTS["emergency_in_loop"]
     sum_stub: bool = DEFAULTS["sum"]["stub"]
     chars_per_token: int = DEFAULTS["chars_per_token"]
     sum_model: str = DEFAULTS["sum"]["model"]
@@ -117,6 +124,8 @@ class EngineConfig:
         self.cleanup_fraction = values["cleanup_fraction"]
         self.emergency_fraction = values["emergency_fraction"]
         self.emergency_target = values["emergency_target"]
+        self.notice_step = values["notice_step"]
+        self.emergency_in_loop = values["emergency_in_loop"]
         self.sum_stub = values["sum"]["stub"]
         self.chars_per_token = values["chars_per_token"]
         self.sum_model = values["sum"]["model"]

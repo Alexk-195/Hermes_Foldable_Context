@@ -27,6 +27,7 @@ def make(**kw):
     kw.setdefault("cleanup_fraction", 0.5)
     kw.setdefault("keep_users", 0)
     kw.setdefault("keep_pairs", 1)
+    kw.setdefault("emergency_in_loop", False)  # these tests are about notices and cache bytes; the fold has its own tests
     eng = LynxBlocksEngine(config=EngineConfig(**kw), llm=llm)
     eng.bind_session_state(session_db=object(), session_id=SID)
     eng.update_model("test/model", WINDOW)

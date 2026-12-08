@@ -4,6 +4,8 @@ db: ~/.local/share/lynx_blocks/lynx_blocks.db # database; blocks/ is stored alon
 cleanup_fraction: 0.65 # cleanup notice threshold (0 disables notices)
 emergency_fraction: 0.90 # emergency folding threshold
 emergency_target: 0.50 # target fill after emergency folding
+notice_step: 0.10 # repeat the cleanup notice after every further share of the window above the line (0 = no repeats)
+emergency_in_loop: true # fold above the emergency line before each request, also inside a tool loop
 protect_users: 2 # number of previous real user messages protected
 protect_pairs: 3 # newest tool pairs of the running turn protected
 chars_per_token: 4 # characters per estimated token

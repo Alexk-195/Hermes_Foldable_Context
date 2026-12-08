@@ -223,11 +223,33 @@ class LynxBlocksEngine(ContextEngine):
         self._ticket = None  # a request was built: a pending preflight ticket is stale
         if not self.session_id or not conversation_messages:
             return None
+        self._fold_in_loop(conversation_messages)
         out = message_blocks.build_request(self.store(), self.session_id, request_messages, conversation_messages,
                                            known=self._known, turn=None, rendered=self._rendered)
         if out is not None:
             self._last_rendered_size = sum(len(message_blocks.content_text(m.get("content"))) for m in out)
         return out
+
+    def _fold_in_loop(self, conversation_messages) -> int:
+        """Above the emergency line fold unprotected blocks before this request is built (ticket 1022; see
+        :func:`compaction.fold_for_request`). Never raises: a failure leaves the request as it would have been."""
+        if not self.config.emergency_in_loop:
+            return 0
+        line = self.emergency_line()
+        if not line:
+            return 0
+        try:
+            window = self.context_length or 0
+            made = compaction.fold_for_request(
+                self.store(), self.session_id, conversation_messages, config=self.config, is_real_user=self._real_user,
+                known=self._known, estimate=hermes_estimate, line_tokens=line, overhead_tokens=self._overhead_tokens(),
+                target_tokens=int(window * self.config.emergency_target) if window else 0)
+        except Exception:
+            log.warning("emergency fold before the request failed", exc_info=True)
+            return 0
+        if made:
+            log.info("select_context: %d new emergency folds above the line (%d tokens)", made, line)
+        return made
 
     # ------------------------------------------------------------------ SUM through ctx.llm
 

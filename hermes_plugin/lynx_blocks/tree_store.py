@@ -135,12 +135,15 @@ CREATE TABLE IF NOT EXISTS notices (
     fill_tokens INTEGER,
     line_tokens INTEGER,
     window_tokens INTEGER,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    step INTEGER
 );
 CREATE INDEX IF NOT EXISTS notices_session ON notices (session, id);
 """
 # columns added to ``usage`` after the first release (ticket 1017); ``_init_schema`` adds them to an older database
 USAGE_COLUMNS = (("window_tokens", "INTEGER"), ("op_id", "INTEGER"), ("source", "TEXT NOT NULL DEFAULT 'main'"))
+# column added to ``notices`` (ticket 1022): the notice step reached (NULL in older rows: 1 for ``notice``, 0 for ``rearm``)
+NOTICE_COLUMNS = (("step", "INTEGER"),)
 TABLES = ("blocks", "block_files", "block_state", "edges", "frontier", "ops", "usage", "commits", "notices")
 TRIGGERS = "".join(
     "CREATE TRIGGER IF NOT EXISTS %s_no_%s BEFORE %s ON %s BEGIN SELECT RAISE(ABORT, 'lynx_blocks: append-only'); END;\n"
@@ -270,6 +273,10 @@ class Store:
             for name, decl in USAGE_COLUMNS:
                 if name not in have:
                     self.conn.execute("ALTER TABLE usage ADD COLUMN %s %s" % (name, decl))
+            have = {r["name"] for r in self.conn.execute("PRAGMA table_info(notices)")}
+            for name, decl in NOTICE_COLUMNS:
+                if name not in have:
+                    self.conn.execute("ALTER TABLE notices ADD COLUMN %s %s" % (name, decl))
 
     def close(self):
         self.conn.close()
@@ -571,17 +578,19 @@ class Store:
         row = self.conn.execute("SELECT * FROM notices WHERE session = ? ORDER BY id DESC LIMIT 1", (session,)).fetchone()
         return dict(row) if row else None
 
-    def add_notice(self, session, kind, place, fill_tokens, line_tokens, window_tokens, only_after=None):
+    def add_notice(self, session, kind, place, fill_tokens, line_tokens, window_tokens, only_after=None, step=None):
         """Append a ``notices`` row. ``only_after``: the id of the newest row the caller saw (0 = none); the row is
-        written only if it is still the newest, in one transaction, so two instances never both notify. Returns True
-        when written."""
+        written only if it is still the newest, in one transaction, so two instances never both notify. ``step``: the
+        notice step this row stands for (1 = first crossing of the line, 2 = one further step, ...; for ``rearm`` the step
+        the fill fell back to, 0 = below the line). Returns True when written."""
         with self.transaction() as tx:
             if only_after is not None:
                 cur = tx.conn.execute("SELECT COALESCE(MAX(id), 0) FROM notices WHERE session = ?", (session,)).fetchone()[0]
                 if cur != only_after:
                     return False
-            tx.conn.execute("INSERT INTO notices (session, kind, place, fill_tokens, line_tokens, window_tokens, created_at)"
-                            " VALUES (?,?,?,?,?,?,?)", (session, kind, place, fill_tokens, line_tokens, window_tokens, time.time()))
+            tx.conn.execute("INSERT INTO notices (session, kind, place, fill_tokens, line_tokens, window_tokens, created_at, "
+                            "step) VALUES (?,?,?,?,?,?,?,?)",
+                            (session, kind, place, fill_tokens, line_tokens, window_tokens, time.time(), step))
         return True
 
     def op_log(self, session):

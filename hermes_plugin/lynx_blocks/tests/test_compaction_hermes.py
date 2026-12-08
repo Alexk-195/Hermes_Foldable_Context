@@ -300,7 +300,8 @@ def test_overflow_goes_through_our_compress_and_never_ends_in_compression_exhaus
     assert all(eng.store().info(b) is not None for b in eng.store().frontier(SID))
 
 
-def test_above_the_emergency_line_our_own_should_compress_drives_the_ladder(home, store, builtin_calls):
+def test_above_the_emergency_line_our_own_should_compress_drives_the_ladder(home, store, builtin_calls, monkeypatch):
+    monkeypatch.setenv("LYNX_BLOCKS_EMERGENCY_IN_LOOP", "false")  # the Hermes path; the in-loop fold has test_tool_loop_hermes.py
     history = seed_history(store, pairs=24, size=3000)  # about 18,500 tokens, above the line of 12,800
     agent = make_agent(store)
     eng = agent.context_compressor
@@ -314,6 +315,23 @@ def test_above_the_emergency_line_our_own_should_compress_drives_the_ladder(home
     assert [o for o in eng.store().op_log(SID) if o["author"] == "emergency_compress"]
     assert eng.own_tokens() <= LINE
     assert eng.should_compress() is False
+
+
+def test_above_the_emergency_line_the_request_is_folded_before_it_is_built_without_a_compression_pass(
+        home, store, builtin_calls):
+    history = seed_history(store, pairs=24, size=3000)  # about 18,500 tokens, above the line of 12,800
+    agent = make_agent(store)
+    eng = agent.context_compressor
+    sent = provider(agent, reply("after the folds"))
+    calls = spy_compress(agent)
+
+    result = agent.run_conversation("one more question", conversation_history=history)
+
+    assert result["final_response"] == "after the folds" and not result.get("compression_exhausted")
+    assert [o for o in eng.store().op_log(SID) if o["author"] == "emergency_compress"]
+    assert eng.own_tokens() <= LINE and eng.should_compress() is False
+    assert "pre_api" not in calls  # the fold ran in select_context, so Hermes' own pass found nothing to do
+    assert len(str(sent[0]["messages"])) // 4 < LINE + 2000
 
 
 def test_overflow_after_everything_was_committed_still_shrinks(home, store, builtin_calls):
