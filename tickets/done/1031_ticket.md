@@ -16,5 +16,5 @@ text part regardless of index, so the bug looks fixed, but there is no test for 
 - Mark finding 1 in `review_notes_hermes.md` as resolved (one line: "Resolved: fixed in 1023, test in 1031").
 
 ## Acceptance Criteria
-- [ ] New tests pass in both suites
-- [ ] Review note updated
+- [x] New tests pass in both suites
+- [x] Review note updated
