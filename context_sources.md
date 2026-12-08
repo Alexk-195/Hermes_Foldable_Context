@@ -5,6 +5,17 @@ file:./CONTRIBUTING.md:# Guide for contributing to the project. Read this before
 file:./MEMORIES.md:# Project Memory - Important Cross-Cutting Notes
 file:./README.md:# Lynx agent: new context generation for agents
 file:./context.py:Script for printing context of the project for AI coding agents
+folder:./hermes_plugin:# Hermes Agent plugin sources (lynx_blocks context engine, ticket 1010)
+folder:./hermes_plugin/lynx_blocks:# lynx_blocks: Hermes context engine plugin with block IDs and the context_ops tool
+file:./hermes_plugin/lynx_blocks/__init__.py:Hermes plugin entry: register(ctx) registers the lynx_blocks context engine
+file:./hermes_plugin/lynx_blocks/block_id.py:Block ID codec: B- prefix, Crockford Base32, Luhn mod 32 check character; parsing of ID lists and ranges
+file:./hermes_plugin/lynx_blocks/engine.py:Minimal LynxBlocksEngine: a ContextEngine that delegates everything to the base defaults (skeleton of ticket 1011)
+file:./hermes_plugin/lynx_blocks/plugin.yaml:
+folder:./hermes_plugin/lynx_blocks/tests:# pytest tests for the pure-logic modules of lynx_blocks (no Hermes imports, temporary LYNX_BLOCKS_DB)
+file:./hermes_plugin/lynx_blocks/tests/conftest.py:pytest setup for lynx_blocks: temporary LYNX_BLOCKS_DB per test, package dir on sys.path
+file:./hermes_plugin/lynx_blocks/tests/test_block_id.py:Tests of block_id: Java test vectors of lynx_index, round trips, typo detection rate, lookalikes, ID lists and ranges
+file:./hermes_plugin/lynx_blocks/tests/test_test_setup.py:Checks the pytest setup itself: tests get a temporary LYNX_BLOCKS_DB, never the machine-wide database
+file:./pytest.ini:
 folder:./scripts:# Various scripts related to the project
 file:./scripts/build_context.py:Basic functionality for building context. Classes Context and FileDirInfo
 file:./scripts/outline.py:Prints the structure outline (types, methods, line ranges, summary comments) of source files: javadoc doclet for .java, universal-ctags plus comment extraction for the rest

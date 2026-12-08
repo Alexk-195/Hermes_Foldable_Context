@@ -13,4 +13,8 @@ file:./tickets/done/1002_ticket.md:# Ticket 1002: Hermes Agent: how auto-compact
 file:./tickets/done/1002_ticket_result.md:# Ticket 1002 Result
 file:./tickets/done/1003_ticket.md:# Ticket 1003: OpenCode: how auto-compaction works and how to switch it off or wrap it
 file:./tickets/done/1003_ticket_result.md:# Ticket 1003 Result: OpenCode auto-compaction, switches and plugin control
+file:./tickets/done/1011_ticket.md:# Ticket 1011: Plugin skeleton, dev HERMES_HOME and starting Hermes from the worktree
+file:./tickets/done/1011_ticket_result.md:# Ticket 1011 Result
+file:./tickets/done/1012_ticket.md:# Ticket 1012: Block ID codec: B- prefix, Crockford Base32, Luhn mod 32
+file:./tickets/done/1012_ticket_result.md:# Ticket 1012 Result
 
