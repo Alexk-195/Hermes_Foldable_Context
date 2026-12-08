@@ -243,16 +243,18 @@ def run_context_ops(store, session, args, messages, *, config, is_real_user_msg,
     results = apply_ops(store, session, ops, author="main_llm", turn=turn, protected=protected,
                         is_real_user=real_users, summariser=summariser, max_ids=config.limits.max_ids,
                         room_chars=_room_chars(config, context_length, before),
-                        loaded_to_frontier=False, complete_pairs=config.id_style == "tools_only")
+                        loaded_to_frontier=False, complete_pairs=config.id_style == "tools_only",
+                        chars_per_token=config.chars_per_token)
     applied = sum(1 for r in results if r.status == "applied")
     lines = ["context_ops: %d applied, %d rejected" % (applied, len(results) - applied)]
     loaded = []
     for r in results:
         line = "line %d %s %s" % (r.line_no, r.code, r.status)
-        if r.new_block is not None and r.code in ("FLD", "SUM"):
+        if r.new_block is not None and r.code in ("FLD", "SUM", "LOD"):
             line += " (new block %s)" % block_id.encode(r.new_block)
-        if r.reason:
-            line += ": " + r.reason
+        extra = [part for part in (r.loaded_text, r.reason) if part]
+        if extra:
+            line += ": " + "; ".join(extra)
         lines.append(line)
         if r.content:
             loaded.append(r.content)

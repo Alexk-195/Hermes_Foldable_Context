@@ -18,6 +18,8 @@ def test_report_of_a_small_session(lynx_blocks_db):
     st.add_notice(S, "notice", "turn_start", 6500, 6000, 10000)
     r1, = apply_ops(st, S, parse_ops("FLD %s..%s early talk" % (E(ids[1]), E(ids[2]))))
     r2, = apply_ops(st, S, parse_ops("FLD %s,%s group" % (E(r1.new_block), E(ids[3]))))
+    lod, = apply_ops(st, S, parse_ops("LOD %s" % E(r2.new_block)))
+    assert lod.status == "applied"
     bad, = apply_ops(st, S, parse_ops("FLD B-ZZZZ nothing"))
     assert bad.status == "rejected"
     rej, = apply_ops(st, S, parse_ops("FLD %s same again" % E(ids[1])))  # already folded: rejected after reserving a number
@@ -31,7 +33,8 @@ def test_report_of_a_small_session(lynx_blocks_db):
     text = report.build(lynx_blocks_db, S)
     assert "2 calls" in text and "cleanup NOTICE (turn_start)" in text and "re-armed" in text
     assert "(first request)" in text and "position 1" in text          # the fold changed block 2 of the request
-    assert "2 applied, 2 rejected" in text and "plus 1 REG rows" in text and "after notice 1" in text
+    assert "3 applied, 2 rejected" in text and "plus 1 REG rows" in text and "after notice 1" in text
+    assert "loaded %d characters" % len(lod.content) in text  # LOD ops show the size loaded (ticket 1032)
     assert "inner nodes 2, roots 1, max depth 2" in text
     assert "every one reaches original leaves with files: OK" in text and "1 reserved numbers" in text
     assert E(r2.new_block) in text and E(ids[1]) in text and "message 1" in text

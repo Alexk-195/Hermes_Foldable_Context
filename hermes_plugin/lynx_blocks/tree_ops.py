@@ -1,5 +1,5 @@
 # @file_purpose Semantics of the context_ops ops on the knowledge tree: apply_ops runs FLD LOD DRP SUM in one transaction with per-op validation and results
-# @keywords tree_ops apply_ops OpResult format_results resolve_items FLD LOD DRP SUM summariser protected is_real_user room_chars LineRange line range partial LOD replace tool pair frontier order range resolution authorised_by loaded_from
+# @keywords tree_ops apply_ops OpResult format_results resolve_items FLD LOD DRP SUM summariser protected is_real_user room_chars LineRange line range partial LOD replace tool pair frontier order range resolution authorised_by loaded_from loaded_chars loaded size token estimate
 """Apply parsed ``context_ops`` ops (see :mod:`ops_parser`) to the knowledge tree (ticket 1014, ticket 1010
 "Operations", "Protected").
 
@@ -58,6 +58,8 @@ class OpResult:
     content: Optional[str] = None
     fill_before: int = 0
     fill_after: int = 0
+    loaded_chars: Optional[dict] = None  # applied LOD: per source block and total (also in ops.parsed)
+    loaded_text: str = ""  # applied LOD: short size phrase for the result line
 
 
 class _Reject(Exception):
@@ -73,17 +75,45 @@ def _names(ids):
 
 
 def format_results(results):
-    """One line per op: ``line N CODE applied`` / ``line N CODE rejected: reason``."""
-    return "\n".join("line %d %s %s%s" % (r.line_no, r.code, r.status, ": " + r.reason if r.reason else "")
-                     for r in results)
+    """One line per op: ``line N CODE applied`` / ``line N CODE rejected: reason``; an applied LOD also states the
+    loaded size."""
+    lines = []
+    for r in results:
+        extra = [part for part in (r.loaded_text, r.reason) if part]
+        lines.append("line %d %s %s%s" % (r.line_no, r.code, r.status, ": " + "; ".join(extra) if extra else ""))
+    return "\n".join(lines)
+
+
+def _loaded_info(segments, parts, total_chars, chars_per_token):
+    """Size of an applied LOD: the ``parsed`` dict (per source block and total) and a short phrase for the result
+    line. ``segments``: ``(block, first, last, total_lines, whole)``; ``parts``: the rendered text per segment."""
+    names = [_name(b) for b, _, _, _, _ in segments]
+    per_block, segs = {}, []
+    for (b, f, l, _, whole), part, name in zip(segments, parts, names):
+        per_block[name] = per_block.get(name, 0) + len(part)
+        segs.append({"block": name, "first": f, "last": l, "chars": len(part), "whole": whole})
+    tokens = total_chars // chars_per_token
+    if len(segments) == 1 and not segments[0][4]:
+        b, f, l, _, _ = segments[0]
+        text = "loaded %s:%d-%d %d characters (~%d tokens)" % (_name(b), f, l, len(parts[0]), len(parts[0]) // chars_per_token)
+    else:
+        text = "loaded %d characters (~%d tokens)" % (total_chars, tokens)
+        partials = [s for s in segs if not s["whole"]]
+        if partials:
+            text += " (" + ", ".join("%s:%d-%d %d characters" % (s["block"], s["first"], s["last"], s["chars"])
+                                     for s in partials) + ")"
+    return {"blocks": per_block, "total": total_chars, "segments": segs}, text
 
 
 class _Call:
     """State of one apply_ops call: the working frontier and the limits."""
 
     def __init__(self, store, tx, session, frontier, protected, is_real_user, summariser, max_ids,
-                 room_chars, pool, presums=None, loaded_to_frontier=True, complete_pairs=False):
+                 room_chars, pool, presums=None, loaded_to_frontier=True, complete_pairs=False,
+                 chars_per_token=4):
         self.store, self.tx, self.session = store, tx, session
+        self.chars_per_token = chars_per_token
+        self.last_loaded = None  # set by an applied LOD: {"parsed": ..., "text": ...}
         self.presums = presums or {}  # id(SumOp) -> result of presummarize
         self.pool = pool  # kind -> reserved block numbers not yet used
         self.frontier = frontier
@@ -422,6 +452,8 @@ class _Call:
         if self.loaded_to_frontier:
             self.frontier = self.frontier + [new]
         self.loaded_total += total_chars
+        parsed_loaded, text_loaded = _loaded_info(segments, parts, total_chars, self.chars_per_token)
+        self.last_loaded = {"parsed": parsed_loaded, "text": text_loaded}
         reason = "; ".join(([("skipped: " + "; ".join(skipped))] if skipped else []) + notes)
         return new, text, reason
 
@@ -513,7 +545,7 @@ def _parsed(op):
 
 def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=(), is_real_user=None,
               summariser=None, max_ids=DEFAULT_LIMITS.max_ids,
-              room_chars=None, loaded_to_frontier=True, complete_pairs=False):
+              room_chars=None, loaded_to_frontier=True, complete_pairs=False, chars_per_token=4):
     """Apply parsed ops (output of ``ops_parser.parse_ops``, :class:`LineError` entries included) in order, in one
     transaction; returns one :class:`OpResult` per entry. Every entry is logged in ``ops``.
 
@@ -524,7 +556,8 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
     limit); sizes are rendered characters. ``loaded_to_frontier``: a LOD result block is appended to the frontier (default); with
     False it is only recorded (file, ``loaded_from`` edges, ``OpResult.content``) and the caller delivers the text itself
     (ticket 1015: the ``context_ops`` tool result row carries the content and is the leaf). ``complete_pairs`` (ticket 1023, id style
-    ``tools_only``: the call has no ID the model sees): a tool call and its result are removed together when only one is named. An exception (storage problem)
+    ``tools_only``: the call has no ID the model sees): a tool call and its result are removed together when only one is named. ``chars_per_token``:
+    estimate for the token count in the size an applied LOD reports (ticket 1032). An exception (storage problem)
     rolls the whole call back.
     """
     results = []
@@ -536,7 +569,7 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
     presums = {}
     if summariser is not None:  # summariser calls run before the transaction: no write lock while the LLM works
         start = _Call(store, None, session, store.frontier(session), protected, is_real_user, summariser, max_ids,
-                      room_chars, pool)
+                      room_chars, pool, chars_per_token=chars_per_token)
         for op in ops:
             if isinstance(op, SumOp):
                 pre = start.presummarize(op)
@@ -544,7 +577,7 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
                     presums[id(op)] = pre
     with store.transaction(numbers) as tx:
         call = _Call(store, tx, session, store.frontier(session), protected, is_real_user, summariser, max_ids,
-                     room_chars, pool, presums, loaded_to_frontier, complete_pairs)
+                     room_chars, pool, presums, loaded_to_frontier, complete_pairs, chars_per_token)
         fill = store._fill(call.frontier)
         for op in ops:
             op_id = tx.next_op_id()
@@ -555,9 +588,14 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
             else:
                 parsed = _parsed(op)
                 res = OpResult(op.line_no, op.raw, op.code, "applied")
+                call.last_loaded = None
                 handler = {"FLD": call.fold, "LOD": call.load, "DRP": call.drop, "SUM": call.summarize}[op.code]
                 try:
                     res.new_block, res.content, res.reason = handler(op, op_id)
+                    if call.last_loaded is not None:
+                        res.loaded_chars = call.last_loaded["parsed"]
+                        res.loaded_text = call.last_loaded["text"]
+                        parsed["loaded_chars"] = res.loaded_chars
                     tx.set_frontier(session, op_id, call.frontier)
                     fill = store._fill(call.frontier)
                 except _Reject as exc:

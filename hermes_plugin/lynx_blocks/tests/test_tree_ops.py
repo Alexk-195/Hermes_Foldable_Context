@@ -1,5 +1,7 @@
 # @file_purpose Tests of tree_ops: FLD LOD DRP SUM applied and rejected, group folds, ranges in frontier order, protection, tool pairs, size limits, tree walk, frontier history
 # @keywords test_tree_ops pytest apply_ops FLD LOD DRP SUM group fold range frontier order protected tool pair summariser LOD size limit room authorised_by walk_leaves frontier_at rebuild ops log
+import json
+
 import pytest
 
 import block_id
@@ -512,3 +514,61 @@ def test_loaded_block_not_on_frontier_when_the_caller_delivers_it(store):
     assert store.content(res[0].new_block) == res[0].content
     res = ok(store, "LOD %s" % E(node))  # default: the loaded block is appended to the frontier
     assert store.frontier("S")[-1] == res[0].new_block
+
+
+# ------------------------------------------------------------------ LOD loaded size (ticket 1032)
+
+def _ops_log(store, session="S"):
+    return [json.loads(o["parsed"]) if o["parsed"] else None for o in store.op_log(session)]
+
+
+def test_lod_full_reports_loaded_size(store):
+    ids = leaves(store, "S", 2)
+    f, = ok(store, "FLD %s,%s stub" % (E(ids[0]), E(ids[1])))
+    res, = ok(store, "LOD %s" % E(f.new_block))
+    total = len(res.content)
+    assert res.loaded_chars["total"] == total
+    assert res.loaded_chars["blocks"] == {E(ids[0]): len(store.render_block(ids[0], "LOD ")),
+                                          E(ids[1]): len(store.render_block(ids[1], "LOD "))}
+    assert all(s["whole"] for s in res.loaded_chars["segments"])
+    assert "loaded %d characters" % total in res.loaded_text and "~%d tokens" % (total // 4) in res.loaded_text
+    assert "line 1 LOD applied" in format_results([res]) and res.loaded_text in format_results([res])
+    assert _ops_log(store)[-1]["loaded_chars"] == res.loaded_chars  # stored in ops.parsed
+
+
+def test_lod_partial_states_range_and_size(store):
+    b = E(numbered(store, "S", "p", 640))
+    ok(store, "FLD %s stub" % b)
+    res, = ok(store, "LOD %s:3-5" % b)
+    part = res.content
+    assert res.loaded_chars["total"] == len(part)
+    assert res.loaded_chars["blocks"] == {b: len(part)}
+    assert res.loaded_chars["segments"] == [{"block": b, "first": 3, "last": 5, "chars": len(part), "whole": False}]
+    assert res.loaded_text == "loaded %s:3-5 %d characters (~%d tokens)" % (b, len(part), len(part) // 4)
+    assert "3-5" in res.loaded_text and "line 1 LOD applied" in format_results([res])
+    log = _ops_log(store)[-1]["loaded_chars"]
+    assert log["segments"][0]["first"] == 3 and log["segments"][0]["last"] == 5 and log["total"] == len(part)
+
+
+def test_lod_several_ids_in_one_op_reports_total_and_each_source(store):
+    ids = leaves(store, "S", 4)
+    f = ok(store, "FLD %s,%s a\nFLD %s,%s b" % (E(ids[0]), E(ids[1]), E(ids[2]), E(ids[3])))
+    res, = ok(store, "LOD %s,%s" % (E(f[0].new_block), E(f[1].new_block)))
+    total = len(res.content)
+    assert res.loaded_chars["total"] == total
+    assert res.loaded_chars["blocks"] == {E(ids[0]): len(store.render_block(ids[0], "LOD ")),
+                                          E(ids[1]): len(store.render_block(ids[1], "LOD ")),
+                                          E(ids[2]): len(store.render_block(ids[2], "LOD ")),
+                                          E(ids[3]): len(store.render_block(ids[3], "LOD "))}
+    assert res.loaded_text.startswith("loaded %d characters (~%d tokens)" % (total, total // 4))
+    assert _ops_log(store)[-1]["loaded_chars"]["total"] == total
+
+
+def test_lod_rejected_carries_no_loaded_size(store):
+    ids = leaves(store, "S", 1)
+    r = rej(store, "LOD %s" % E(ids[0] + 100), "unknown ID")
+    assert r.loaded_chars is None and r.loaded_text == ""
+    assert "loaded" not in (_ops_log(store)[-1] or {})
+    r2 = rej(store, "LOD %s" % E(ids[0]), "already in the current context")
+    assert r2.loaded_chars is None and r2.loaded_text == ""
+    assert "loaded" not in (_ops_log(store)[-1] or {})

@@ -1,5 +1,5 @@
 # @file_purpose Measurement report of one lynx_blocks session (ticket 1018): fill level, ops per cleanup, cache per API call, first changed block, knowledge tree size and the tree itself
-# @keywords report measurement fill level ops cleanup applied rejected cache read write first changed block predicted cache break tree depth size walk stub leaves latest session LYNX_BLOCKS_DB
+# @keywords report measurement fill level ops cleanup applied rejected cache read write first changed block predicted cache break tree depth size walk stub leaves latest session LYNX_BLOCKS_DB loaded_chars loaded size LOD
 """Read-only report on the knowledge tree database (parent ticket 1010: "Measurement").
 
 ``python report.py [--db PATH] [--session ID|latest|biggest] [--list] [--no-tree] [--leaf-width N]``
@@ -11,6 +11,7 @@ write per call, position of the first block that differs from the previous reque
 children down to the leaves, leaves abbreviated) and a walk check (every inner node reaches only original leaves).
 """
 import argparse
+import json
 import os
 import sqlite3
 import sys
@@ -67,6 +68,26 @@ def stamp(t):
 def one_line(text, width):
     text = " ".join((text or "").split())
     return text if len(text) <= width else text[:max(0, width - 3)] + "..."
+
+
+def loaded_note(op):
+    """``  loaded N characters`` for an applied LOD whose ``parsed`` carries the size (ticket 1032); a partial LOD
+    also lists the range and its size. ``""`` otherwise."""
+    if op["code"] != "LOD" or op["result"] != "applied":
+        return ""
+    try:
+        parsed = json.loads(op["parsed"]) if op["parsed"] else None
+    except ValueError:
+        return ""
+    loaded = parsed.get("loaded_chars") if isinstance(parsed, dict) else None
+    if not isinstance(loaded, dict):
+        return ""
+    note = "  loaded %d characters" % loaded.get("total", 0)
+    partials = [s for s in loaded.get("segments", []) if not s.get("whole")]
+    if partials:
+        note += " (" + ", ".join("%s:%d-%d %d characters" % (s["block"], s["first"], s["last"], s["chars"])
+                                 for s in partials) + ")"
+    return note
 
 
 class Report:
@@ -198,8 +219,9 @@ class Report:
                 fb, fa = o["fill_before"], o["fill_after"]
                 delta = " fill %s->%s" % (fb, fa) if fb is not None and fa is not None else ""
                 reason = "" if o["reason"] in ("", "ok") else "  reason: %s" % one_line(o["reason"], 200)
-                out.append("  op %-4s %-3s %-8s %-18s %s%s%s" % (o["op_id"], o["code"], o["result"], o["author"],
-                                                                  one_line(o["raw"], 70), delta, reason))
+                loaded = loaded_note(o)
+                out.append("  op %-4s %-3s %-8s %-18s %s%s%s%s" % (o["op_id"], o["code"], o["result"], o["author"],
+                                                                  one_line(o["raw"], 70), delta, reason, loaded))
         if not ops:
             out.append("(no ops)")
         out.append("(plus %d REG rows: the engine registering new messages, not cleanup ops)" % len(regs))
