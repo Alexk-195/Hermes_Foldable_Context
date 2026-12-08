@@ -1,0 +1,240 @@
+# Ticket 1010: Hermes Agent plugin `lynx_blocks`: block-based context editing with `context_ops`
+
+Build the prototype of ticket 1000 as a Hermes Agent plugin. The plugin replaces Hermes' built-in context
+compressor with its own `ContextEngine`. It gives every message a short, typo-safe block ID, and lets the LLM
+change its own context through one tool, `context_ops`, that takes a string with a sequence of short
+operations. All decisions and facts this ticket needs are collected below. The analyses behind them are in
+1001 (`1001_ticket_hermes_agent.md`), 1002 (`1002_ticket_result.md`) and ticket 1000 ("Decisions").
+
+All Hermes paths are relative to the Lynx source `hermes_agent/` (search with the `Lynx_Search_Agents` MCP
+tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that index only.
+
+## Decisions (from 1000-1003)
+
+1. **Hermes plugin, no fork.** A user plugin in `$HERMES_HOME/plugins/lynx_blocks/`, registered as a context
+   engine and selected with `context.engine: lynx_blocks`. Zero core changes.
+2. **One tool `context_ops`** whose single argument is a string with a sequence of operations (compact DSL,
+   one op per line). No text block in the assistant answer, so nothing has to be stripped from stored messages
+   or the streaming UI.
+3. **Ops are executed immediately**, in the same tool call. No queue across turns: the LLM always sees the real
+   state. The tool result reports what was applied, what was rejected and why, and the new fill level.
+   Batching comes from the flow itself: cleanup is triggered from outside, and the LLM sends many ops in one
+   call, which costs one cache miss.
+4. **Typo-safe block IDs like in lynx_index**: `B-<payload><check>`, payload = Crockford Base32, plus one
+   Luhn mod 32 check character. Reference implementation: `lynx_index/src/lynxindex/CrockfordBase32Luhn32.java`,
+   `lynx_index/src/lynxindex/Uid.java`, lynx_index ticket 2880 (read with the `lynx_index_local` MCP server,
+   source `lynx_index`). Port it to Python with the same test vectors. A typo gives "invalid ID (probable
+   typo)", an unknown but valid ID gives "unknown ID": two different error messages.
+5. **FOLD instead of DROP.** FOLD is the normal way to shrink and is lossless. DROP only when a user message
+   asks to forget something; it must name that user block (`DROP B-x by B-y`), the engine checks that `B-y` is a
+   real user message.
+6. **The LLM is told the fill level** only when needed, without breaking the cache:
+   - at the start of a turn through the plugin hook `pre_llm_call`: its returned text is appended to the current
+     user message and stored with it (`agent/turn_context.py` L912-936, F-29RVX; docs
+     `website/docs/developer-guide/prompt-assembly.md` L280-282, F-271WP);
+   - inside a tool loop by appending to the newest, not yet persisted tool result, like
+     `_maybe_inject_iteration_budget_warning` (`agent/turn_iteration_prep.py` L48-99, F-29Z29);
+   - in every `context_ops` result.
+   Verified: `pre_llm_call` runs **once per turn**, at turn start in `build_turn_context`
+   (`agent/turn_context.py` L1362, F-29RVX), before turn-start compaction. It does not run before the later
+   API calls of a tool loop, so the tool-result tail is the only injection point inside a loop. The injected
+   text is stored as the user row's `api_content` sidecar (`_stamp_api_content_sidecar` L1098-1145), so later
+   turns replay the same bytes and the cache prefix stays stable.
+7. **Auto-compaction stays on but goes through our engine** (see "Compaction" below).
+8. **No separate cleanup model.** The main LLM writes the ops itself when the cleanup notice asks for it. The
+   only extra LLM call is the SUMMARIZE operation, which writes a summary text on request of the main LLM
+   (through `ctx.llm`, `agent/plugin_llm.py` L467-620, F-2A2MZ; `hermes_cli/plugins_context.py` L185-193,
+   F-5B7D4).
+9. **Everything lands in SQLite, nothing is ever deleted.** Every block (each version of its content) and every
+   operation (applied or rejected, with author: main LLM or emergency `compress()`) is stored in
+   the plugin's SQLite database. DROP only removes a block from the context and makes it unavailable to LOAD
+   and search; the row stays in the database, marked `dropped` with the authorising user block. This gives a
+   full audit trail and lets every context state be reconstructed and replayed for the evaluation.
+
+## Operations (DSL in the `context_ops` argument)
+
+One op per line; the rest of the line after the fixed fields is free text (single line).
+
+| Op | Syntax | Effect |
+|---|---|---|
+| FOLD | `FOLD B-x key one-line stub` | store the block under `key`, leave `[B-x folded -> key] stub` |
+| REPL | `REPL B-x text` | replace the visible text; internally a FOLD, the original stays loadable |
+| LOAD | `LOAD key` / `LOAD F-...` / `LOAD C-...` | insert a stored block, or a Lynx file or chunk, as the tool result |
+| DROP | `DROP B-x by B-y` | remove from the context, no stub, not loadable any more; only with a user block that asks for it. The block stays in the database, marked `dropped` |
+| SUMMARIZE | `SUMMARIZE ctx=B-a,B-b replace=B-c..B-f focus text` | separate LLM call writes a summary of the `replace` blocks, reading the `ctx` blocks as background; the summary becomes a new block that replaces the `replace` blocks; we append the source list |
+
+**SUMMARIZE in detail:**
+- `replace` = the blocks that disappear behind the summary; a range `B-c..B-f` (all blocks from c to f in
+  context order) or a list. `ctx` = extra blocks the summariser may read but must not replace (e.g. the task
+  statement or a decision it needs to judge what matters); optional. The free text after the fields is the
+  focus, e.g. "keep file names and open bugs".
+- The summariser's input is `ctx` plus `replace` in context order, with their block IDs. Its prompt says what
+  to keep (decisions, file paths, error messages, open points) and that it must not invent anything.
+- The new block gets its own `B-` ID, kind `summary`, and sits at the position of the first `replace` block.
+  The engine (not the LLM) appends `[sources: B-c, B-d, B-e, B-f]`, so the source list is always correct and
+  every source can be brought back with LOAD.
+- The replaced blocks get state `summarized` with a pointer to the summary block; their content stays in the
+  database. No stubs for them, otherwise nothing is saved.
+- Executed synchronously inside the `context_ops` call, like every other op. If the LLM call fails or the
+  summary is not shorter than its sources, the op is rejected and nothing changes.
+- Rules: `replace` must not contain protected blocks; a tool call and its result are replaced together or not
+  at all; `ctx` may contain protected blocks (read only). Model: the main model by default, configurable; its
+  tokens and cache numbers are logged as their own `usage` rows.
+- Differs from REPL: with REPL the main LLM writes the text itself (costs its output tokens, good for one
+  block); SUMMARIZE condenses several blocks without the main LLM writing the summary. The emergency
+  `compress()` can use SUMMARIZE as well.
+
+Validation per op, independently: ID shape and check character, ID exists, block not protected, key exists
+(LOAD), user block is a real user message (DROP), `replace` blocks unprotected and pairs complete (SUMMARIZE). A rejected op does not stop the others. Exact syntax,
+quoting and limits are part of sub-ticket 1012.
+
+**Protected, never changed:** system prompt (`messages[0]`), real user messages (use the helpers
+`session_rules/turns.py::_is_real_user_turn` L715-722, F-5T33X, and
+`conversation_compression.py::_is_real_user_message` L2106-2115, F-2A1SP; `role == "user"` alone is not
+enough, because skills and `/steer` also inject user rows), the running turn (`turn_start`), and the last N turns.
+A tool call and its tool result are folded together, never split (strict providers reject split pairs).
+
+## Hermes integration points
+
+| What | Where | Notes |
+|---|---|---|
+| Engine base class | `agent/context_engine.py` L60-266 (F-29PXV) | `ContextEngine` ABC |
+| Plugin registration | `plugins/context_engine/__init__.py` (F-29HQC); `ctx.register_context_engine` (`hermes_cli/plugins_context.py` L552-572, F-5B7D4) | selected in `agent/agent_init.py::_select_context_engine` L1712-1761 (F-2A232) |
+| Per-request rendering | `select_context()`, called from `assemble_api_request` (`agent/turn_request_assembly.py` L168-175, F-29PQ7) | request-only, runs before cache breakpoints are set; must be deterministic |
+| Durable message ID | `message_uid` (`agent/message_metadata.py` L33-37, F-29SP6) | 32 hex, survives restarts and compaction, never sent to the model; derive `B-` IDs from it, keep a uid -> ID map |
+| Tool | `get_tool_schemas()` / `handle_tool_call(..., messages=...)` (`agent/agent_init.py` L1940-1966, F-2A232; `agent/tool_executor.py` L1732, F-29V9Z) | needs `context_engine` in `enabled_toolsets` when a platform pins toolsets |
+| Durable commit | `should_compress_preflight()` -> one `compress()` at turn start (`agent/turn_context_compaction.py` L486-526, F-29TR1) | host commits in place, archives originals, keeps `message_uid` |
+| Usage / cache metrics | `update_from_response(usage)` after every API call (`agent/turn_usage.py` L171-235, F-2A208) | `cache_read_tokens`, `cache_write_tokens`, `prompt_tokens` |
+| Cache clock | `agent/prompt_cache_clock.py` (F-5HQVA), `prompt_cache_is_cold` L824-846 | not public plugin API: use carefully or track our own |
+| Prompt caching | `agent/prompt_caching.py` (F-29ZYG) | breakpoints are re-derived on the list `select_context` returns |
+| Side model | `ctx.llm` (F-5B7D4 L185-193) | `complete` for the SUMMARIZE call |
+| Lynx for LOAD | Hermes MCP client (`tools/connectors/mcp.py`, F-1X60Y) | Lynx MCP server attached as tools, or called from the plugin |
+
+## How the plugin works
+
+1. **Rendering** (`select_context`, every request): prefix each message with its block ID (`[B-7K3Q] ...`),
+   replace folded blocks by their stub. Pure function of the stored rows and the fold map, so the same input
+   gives the same bytes and the prompt cache stays valid. IDs are rendered from the first request on.
+2. **`context_ops` call**: parse, validate, apply to the fold map immediately (the next request already shows
+   the result), persist the originals in the plugin store, return a short report including the fill level.
+3. **Durable commit**: `should_compress_preflight()` returns True when request-only folds exist. Hermes then
+   calls `compress()` once at turn start. It returns the stored list with the folds written in. The rendered
+   text must be byte-identical to the request-only rendering, so the commit costs no extra cache miss.
+4. **Cleanup trigger**: the engine tracks the real size from `update_from_response` and its own fold-aware
+   estimate. Above the cleanup line (e.g. 60-70 % of the window) it injects a notice (decision 6) asking the
+   LLM to clean up with `context_ops`.
+5. **Emergency `compress()`** (hygiene, overflow, manual `/compress`): must always shrink the stored list by
+   more than 5 % while keeping block identity, otherwise Hermes ends the turn with `compression_exhausted` and
+   the gateway resets the session (`agent/turn_overflow.py` L433-453, F-2A16X; `gateway/run_turn_persistence.py`
+   L432-437, F-27WTZ). Ladder:
+   1. commit all request-only folds;
+   2. fold the oldest unprotected blocks to stubs (ID kept, original stored);
+   3. never touch the system row, the last real user row or tool pairs;
+   4. only if still too big, merge the oldest stubs into one index stub listing their IDs.
+6. **Block and operation database** (SQLite under `$HERMES_HOME/plugins/lynx_blocks/`), append-only, no
+   `DELETE`:
+   - `blocks`: block ID, session, `message_uid`, role/kind, content hash, created at;
+   - `block_versions`: every content version of a block (original, REPL text, stub), so nothing is lost;
+   - `block_state`: current state per block (`visible`, `folded`, `replaced`, `dropped`) with the op that set it;
+   - `ops`: every operation in order: raw DSL line, parsed op, author (main LLM or emergency
+     `compress()`), turn, result (`applied` / `rejected` + reason), fill level before and after;
+   - `memory`: FOLD keys and their content for LOAD (dropped blocks are excluded from LOAD and search);
+   - `usage`: per API call `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size.
+   The current context state is derived from these tables, so any past state can be rebuilt. It must reload in
+   `bind_session_state` / `on_session_start`, because hygiene and subagents build a fresh engine through
+   `clone_for_agent()`. Use WAL mode; the engine and its clones may write from several threads.
+7. **Provider replay data**: assistant rows can carry `anthropic_content_blocks` or Codex items that are
+   resent byte for byte. They must be removed together with folded text, otherwise the fold has no effect.
+
+## Compaction configuration
+
+From 1002. Every Hermes compaction path ends in the active engine's `compress()`; some triggers (gateway hygiene
+at a hard-coded 85 %, overflow recovery, cache edge) do not ask `should_compress()`.
+
+```yaml
+context:
+  engine: lynx_blocks
+compression:
+  enabled: true                  # keeps the durable commit (preflight) and routes overflow to our compress()
+  checkpoint_required: false     # else every compress() needs a checkpoint-capable memory provider
+  in_place: true
+  micro_compact: false
+  prepare_ahead: false
+  idle_compact_after_seconds: 0
+  codex_responses_native: false
+  hygiene_hard_message_limit: 1000000
+  max_attempts: 3
+  model_thresholds: {}
+```
+
+Hard-off variant for A/B runs: `compression.enabled: false` (an overflow then fails the turn, no reset).
+`compression.threshold` and the other tuning keys do not reach a plugin engine. Do not subclass the built-in
+`ContextCompressor`: it is not on the published plugin API (`hermes_cli/data/plugin_api.json`, F-5B7AA).
+
+Engine methods to implement: `name`, `update_from_response`, `update_model` (high `threshold_tokens`, e.g.
+0.90 x window), `should_compress` (own fold-aware size; True only in an emergency), `should_compress_info`,
+`should_compress_preflight`, `compress`, `select_context`, `get_tool_schemas`, `handle_tool_call`,
+`has_content_to_compress`, `emit_automatic_compaction_status = False`, `clone_for_agent`, `bind_session_state`,
+`on_session_start`, `on_session_reset`, `on_turn_complete`. Leave `prune_tool_results_only` as the no-op: its
+result is not stored durably for plugins.
+
+## Measurement
+
+Log per API call: `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size, number of folded
+blocks, and the position of the first changed block (predicted cache break). Compare on the same task:
+plain Hermes, `lynx_blocks` with FOLD/REPL only, `lynx_blocks` with SUMMARIZE. Metrics: total
+cost including cache writes, tokens, task success.
+
+## Sub-tickets
+
+- 1011: Repo setup (Hermes dev clone, venv, dev `HERMES_HOME`, plugin folder) and block ID codec in Python (port of `CrockfordBase32Luhn32` / `Uid`, same test vectors), uid -> ID map
+- 1012: `context_ops` DSL: grammar, parser, validation, error messages, tests (applied and rejected ops)
+- 1013: Block and operation database (SQLite, append-only schema above) and deterministic rendering in
+  `select_context`, replay-data handling
+- 1014: Engine lifecycle: `compress()` with emergency ladder, preflight commit, session binding, clone
+- 1015: Fill-level notices (`pre_llm_call`, tool-result tail), the cleanup trigger, and the SUMMARIZE call via `ctx.llm`
+- 1016: Measurement log and A/B runs; Hermes E2E tests (plan in `1002_ticket_result.md`, section 7)
+
+## Acceptance Criteria
+- [ ] Plugin loads in Hermes with `context.engine: lynx_blocks`; IDs are rendered from the first request
+- [ ] `context_ops` applies FOLD, REPL, LOAD, DROP, SUMMARIZE immediately; typo and unknown IDs are rejected with distinct
+      messages; protected blocks cannot be changed
+- [ ] Every block version and every operation (also rejected ones) is in SQLite; DROP keeps the row, marked
+      `dropped`; no code path deletes rows (test)
+- [ ] Durable commit and request-only rendering give byte-identical prompts (test)
+- [ ] Overflow and gateway hygiene go through our `compress()` and never end in `compression_exhausted` (test)
+- [ ] Cache read/write tokens are logged per call; one A/B run is documented in the result file
+
+## Notes
+- Run Hermes' own tests with `scripts/run_tests.sh`, not bare pytest (Hermes `AGENTS.md` L144-146).
+- Plugin layout (docs `website/docs/developer-guide/context-engine-plugin.md` L281-305, F-2711D): a directory
+  `$HERMES_HOME/plugins/<name>/` whose `__init__.py` exports a `ContextEngine` subclass or `register(ctx)`;
+  `context.engine: <name>` activates it. Only one engine can be registered. `clone_for_agent()` must be
+  overridden because the engine holds a SQLite connection. Still to check: does the `pre_llm_call` hook of a
+  user plugin also need a `plugins.enabled` entry?
+- Proposed source location in this repo: `hermes_plugin/lynx_blocks/`, linked into the dev `HERMES_HOME`.
+  Pure-logic modules (ID codec, DSL parser, fold store) import nothing from Hermes and are tested with pytest
+  here; the engine module imports `agent.context_engine` and is tested inside the Hermes dev clone.
+- Do not develop in `/home/mint/evo970/agents/repos/hermes_agent` (indexed, shallow, pulled every night,
+  read-only) nor in the installed Hermes `/home/mint/hermes_agent` (shallow, live install with running
+  gateway, updated by `hermes update`). Use a separate full clone with its own venv and its own `HERMES_HOME`.
+- The Lynx index (rev a84aa75be) and the installed Hermes (2bf5fc9a, 2026-11-03) are different revisions:
+  line numbers cited here can be off in the clone we develop against.
+
+## Dev environment (set up 2026-12-08)
+- Installed Hermes: `/home/mint/hermes_agent` (live install, gateway runs from it, `HERMES_HOME=~/.hermes`),
+  updated to v0.23.6 (release commit a6d60eda, detached HEAD set by `hermes update`), full clone now.
+- Dev worktree: `/home/mint/hermes_dev`, branch `lynx-blocks` from `origin/main` (9dcc0aec). Update with
+  `git fetch origin && git rebase origin/main`. Never switch branches in `/home/mint/hermes_agent`.
+- Dev home: `HERMES_HOME=/home/mint/.hermes_dev` (2.2 GB test environment provisioned there by
+  `scripts/run_tests.sh`; keeps `~/.hermes/tools` untouched). No `config.yaml` or provider credentials yet.
+- Run tests: `cd /home/mint/hermes_dev && HERMES_HOME=/home/mint/.hermes_dev scripts/run_tests.sh <path> -q`
+  (first run: `tests/agent/test_context_engine.py`, 4 passed).
+- Repositories and testing rules (including the tmux session `hermes` for interactive tests): see
+  `CONTRIBUTING.md`, section "Hermes Agent: repositories and testing". How to start Hermes from the
+  worktree is settled in 1011.
+
+## Related Tickets
+- Blocks: none
+- Blocked by: none
+- Related: 1000 (idea and decisions), 1001 (harness survey), 1002 (Hermes compaction), 1003 (opencode compaction)

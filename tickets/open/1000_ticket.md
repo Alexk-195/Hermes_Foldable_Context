@@ -1,0 +1,51 @@
+# Ticket 1000: Explore LLM-refined agent context via encoded hints
+
+Explore a new way of building and managing the context that is given to an LLM in an agentic loop.
+
+Instead of a static or hand-curated context, the context is continuously refactored and modified by hints that the LLM returns together with each response. The hints are short and encoded, so they cost few tokens. The harness applies them to the context before the next turn.
+
+Open questions to answer during exploration:
+- What is the hint encoding? (a compact DSL, JSON-like operations, line-based edit commands, ...) It must be short, unambiguous and safe to parse.
+- Which operations must hints support? (add, replace, drop, summarize, pin, mark stale, ...)
+- How is the hint applied, and how is the result checked, so a bad hint cannot silently corrupt the context?
+- How much does the context shrink or stay useful over many turns compared with a plain growing transcript?
+- Which context parts should never be refactored by hints (system instructions, user requirements)?
+
+Reference material: the `Lynx_Search_Agents` MCP server (`source_list` shows 23 open-source agent projects, e.g. Cline, OpenCode, Codex, Goose, OpenHands) can be searched for how existing agents build and compact their context.
+
+## Acceptance Criteria
+- [ ] Short written design of the hint format and the apply step, with at least two candidate encodings compared on token cost and parse safety
+- [ ] Survey of how at least 3 open-source agents in the Lynx index manage or compact context, summarized in the result file
+- [ ] Minimal prototype: a loop where a model response carries hints that modify a context object, with a test showing an applied and a rejected hint
+- [ ] Decision recorded in the result file: continue, change direction, or stop
+
+## Notes
+This is an exploration ticket. Its outcome is a decision and a prototype, not a finished feature. Split into sub-tickets (1001, 1002, ...) once the hint format is chosen.
+
+## Decisions
+- 1001: the prototype is built as a **Hermes Agent plugin** (`ContextEngine`), opencode is the fallback.
+- Ops are sent through a **`context_ops` tool** whose argument is a string with a sequence of short operations
+  (the compact DSL), not as a text block in the answer.
+- Block IDs are **typo-safe like in lynx_index**: prefix + Crockford Base32 + one Luhn mod 32 check character
+  (`lynx_index/src/lynxindex/CrockfordBase32Luhn32.java`, `Uid.java`, lynx_index ticket 2880).
+- Hermes' auto-compaction must be switched off or wrapped: analysed in 1002. Result: every compaction path
+  ends in the active engine's `compress()`; keep `compression.enabled: true` and make our `compress()` always
+  shrink while keeping block IDs (details in 1010).
+- **Ops are executed immediately**, no queue across turns, so the LLM always sees the real state. Batching comes
+  from the flow: cleanup is triggered from outside and many ops arrive in one `context_ops` call (one cache miss).
+- **Fill level is told to the LLM** only when needed and cache-neutral: through the Hermes `pre_llm_call` hook
+  (appended to the current user message), by appending to the newest tool result inside a tool loop, and in
+  every `context_ops` result. Hermes itself shows the fill level only in the UI, not to the model.
+- **Everything is stored in SQLite, nothing is deleted**: all blocks (every version) and all operations, also
+  rejected ones. DROP removes a block from the context and from LOAD/search, but the row stays in the database,
+  marked `dropped`. This replaces the earlier idea that DROP also erases the content from the store.
+- **No separate cleanup model**: the main LLM writes the ops itself. This replaces the earlier idea of
+  delegating cleanup to a smaller model.
+- **New op SUMMARIZE**: a separate LLM call summarises several blocks (`replace`), optionally reading extra
+  `ctx` blocks; the summary replaces them as a new block, and the engine appends the source block IDs.
+- Implementation: ticket 1010 (Hermes plugin `lynx_blocks`).
+
+## Related Tickets
+- Blocks: none
+- Blocked by: none
+- Related: 1001 (sub-ticket: harness survey), 1002 (sub-ticket: Hermes auto-compaction), 1003 (sub-ticket: opencode auto-compaction), 1010 (Hermes plugin implementation)
