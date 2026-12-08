@@ -384,6 +384,7 @@ and context size over the run.
 | 1016 | Compaction: `compress()` ladder, durable commit, overflow and hygiene | 1015 |
 | 1017 | Fill-level notices, cleanup trigger and SUM via `ctx.llm` | 1015 |
 | 1018 | End-to-end test in tmux session `hermes` and measurement log | 1016, 1017 |
+| 1019 | Config file for lynx_blocks settings | - |
 
 ## Acceptance Criteria
 - [ ] Plugin loads in Hermes with `context.engine: lynx_blocks`; IDs are rendered from the first request
@@ -439,4 +440,4 @@ and context size over the run.
 - Blocks: none
 - Blocked by: none
 - Related: 1000 (idea and decisions), 1001 (harness survey), 1002 (Hermes compaction), 1003 (opencode compaction),
-  sub-tickets 1011-1018
+  sub-tickets 1011-1019
