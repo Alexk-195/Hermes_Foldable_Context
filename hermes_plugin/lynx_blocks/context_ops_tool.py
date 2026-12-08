@@ -36,6 +36,7 @@ TOOL_DESCRIPTION = (
     "DRP <ids>  drop a stub or summary; an original block only as DRP <ids> u=<user block that asked to forget it>\n"
     "SUM [c=<ids>] r=<ids> [focus]  a summary replaces the r blocks (c = read-only background)\n"
     "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
+    "Keep a stub or focus within about 500 characters (hard limit 1500). "
     "A tool call and its result are always handled together. Protected, cannot be changed: "
     "the system prompt, the current and the last user messages, the newest tool calls. "
     "Ops run at once; the result lists applied and rejected ops with reasons and the fill level. "

@@ -17,8 +17,10 @@ an :class:`block_id.IdRange`, resolved against the context by ticket 1014)::
 Long names ``FOLD LOAD DROP SUMMARIZE`` are case-insensitive aliases of the codes (codes are case-insensitive
 too); the parsed op always carries the canonical code. See ``parse_ops`` for every syntax decision.
 
-Defaults of :class:`OpsLimits`: 50 ops per call, 200 items (IDs or ranges) per field, 500 characters for a stub or
-focus. A violated limit rejects only that line.
+Defaults of :class:`OpsLimits`: 50 ops per call, 200 items (IDs or ranges) per field; a stub or focus should stay
+within ``target_text`` (500 characters, the length the model is asked for) and is only rejected above ``max_text``
+(1500 characters). The gap avoids rejecting a slightly long text and making the model write it again. A violated
+limit rejects only that line.
 """
 import re
 from dataclasses import dataclass, field
@@ -43,11 +45,12 @@ _USAGE = {
 
 @dataclass(frozen=True)
 class OpsLimits:
-    """Configurable limits (defaults: 50 ops per call, 200 IDs per list, 500 characters of stub/focus)."""
+    """Configurable limits (defaults: 50 ops per call, 200 IDs per list, stub/focus target 500, hard limit 1500)."""
 
     max_ops: int = 50
     max_ids: int = 200  # items (IDs or ranges) per field; the limit on resolved blocks is applied by 1014
-    max_text: int = 500
+    target_text: int = 500  # length the model is asked to keep stub/focus texts within
+    max_text: int = 1500  # hard limit: only longer texts are rejected
 
 
 DEFAULT_LIMITS = OpsLimits()
@@ -238,7 +241,8 @@ def _parse_line(line_no, raw, line, limits):
 
 def _check_text(text, what, limits):
     if len(text) > limits.max_text:
-        raise _Reject("%s has %d characters, limit %d; shorten it" % (what, len(text), limits.max_text))
+        raise _Reject("%s has %d characters, limit %d (aim for %d); shorten it"
+                      % (what, len(text), limits.max_text, limits.target_text))
 
 
 def _clip(text, n):

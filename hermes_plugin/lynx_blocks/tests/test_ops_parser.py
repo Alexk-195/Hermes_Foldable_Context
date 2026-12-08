@@ -161,10 +161,11 @@ def test_limits():
     assert isinstance(one("FLD %s %s" % (A, "x" * 10), limits=lim), FoldOp)
     # defaults
     d = OpsLimits()
-    assert (d.max_ops, d.max_ids, d.max_text) == (50, 200, 500)
+    assert (d.max_ops, d.max_ids, d.target_text, d.max_text) == (50, 200, 500, 1500)
     assert isinstance(one("FLD %s..%s stub" % (A, encode(200))), FoldOp)
     err("LOD " + ",".join(encode(i) for i in range(1, 202)), "more than 200")
-    err("FLD %s %s" % (A, "x" * 501), "limit 500")
+    assert isinstance(one("FLD %s %s" % (A, "x" * 579)), FoldOp)  # above the target, below the hard limit
+    err("FLD %s %s" % (A, "x" * 1501), "limit 1500 (aim for 500)")
     assert len(parse_ops("\n".join("LOD " + A for _ in range(50)))) == 50
     assert isinstance(parse_ops("\n".join("LOD " + A for _ in range(51)))[-1], LineError)
 
