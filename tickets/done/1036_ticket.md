@@ -25,6 +25,6 @@ log `/home/mint/.hermes_dev/logs/agent.log`, lines `lynx_blocks.abstracts` after
 - Do not rewrite existing abstract blocks (append-only); only new abstracts follow the new rules.
 
 ## Acceptance Criteria
-- [ ] New abstracts are at most `abstract.max_chars` characters
-- [ ] A block that exhausts the budget gets a larger budget on the next try
-- [ ] Tests green in both suites; `config.example.yaml` and `CONTRIBUTING.md` document `abstract.max_chars`
+- [x] New abstracts are at most `abstract.max_chars` characters
+- [x] A block that exhausts the budget gets a larger budget on the next try
+- [x] Tests green in both suites; `config.example.yaml` and `CONTRIBUTING.md` document `abstract.max_chars`
