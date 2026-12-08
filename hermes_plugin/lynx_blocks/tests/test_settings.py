@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import settings
 from context_ops_tool import EngineConfig
 from settings import DEFAULTS, SettingsLoader
 
@@ -29,6 +30,7 @@ def test_autouse_fixture_points_at_a_missing_config_file(lynx_blocks_db):
 
 
 def test_example_file_documents_every_setting_and_loads(tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
     clear_settings_env(monkeypatch)
     example = Path(__file__).parents[1] / "config.example.yaml"
     monkeypatch.setenv("LYNX_BLOCKS_CONFIG", str(example))
@@ -47,6 +49,7 @@ def test_example_file_documents_every_setting_and_loads(tmp_path, monkeypatch):
 
 
 def test_every_environment_setting_overrides_the_file(tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
     clear_settings_env(monkeypatch)
     config_path = tmp_path / "config.yaml"
     file_db = tmp_path / "file.db"
@@ -111,6 +114,7 @@ ops:
 
 
 def test_file_values_unknown_keys_and_invalid_values(caplog, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
     clear_settings_env(monkeypatch)
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
@@ -138,6 +142,7 @@ ops:
 
 
 def test_missing_and_broken_files_fall_back_without_raising(tmp_path, monkeypatch, caplog):
+    pytest.importorskip("yaml")
     clear_settings_env(monkeypatch)
     config_path = tmp_path / "missing.yaml"
     monkeypatch.setenv("LYNX_BLOCKS_CONFIG", str(config_path))
@@ -151,6 +156,7 @@ def test_missing_and_broken_files_fall_back_without_raising(tmp_path, monkeypatc
 
 
 def test_changed_file_mtime_reloads_settings(tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
     clear_settings_env(monkeypatch)
     config_path = tmp_path / "config.yaml"
     config_path.write_text("cleanup_fraction: 0.4\n", encoding="utf-8")
@@ -166,6 +172,7 @@ def test_changed_file_mtime_reloads_settings(tmp_path, monkeypatch):
 
 
 def test_config_file_location_is_independent_of_database_override(tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
     clear_settings_env(monkeypatch)
     config_path = tmp_path / "elsewhere.yaml"
     configured_db = tmp_path / "configured.db"
@@ -182,6 +189,7 @@ def test_config_file_location_is_independent_of_database_override(tmp_path, monk
 
 
 def test_running_engine_reloads_file_before_selection_and_context_ops(tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
     pytest.importorskip("agent.context_engine")
     from engine import LynxBlocksEngine
     from tree_store import Store
@@ -232,3 +240,24 @@ def test_running_engine_reloads_file_before_selection_and_context_ops(tmp_path, 
     result = engine.handle_tool_call("context_ops", {"ops": "BOGUS\nBOGUS"}, messages=[])
     assert "line 2: too many ops, limit 1" in result
     engine.close()
+
+
+def test_settings_file_without_pyyaml_uses_defaults_and_environment(tmp_path, monkeypatch, caplog):
+    clear_settings_env(monkeypatch)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("cleanup_fraction: 0.4\n", encoding="utf-8")
+    monkeypatch.setenv("LYNX_BLOCKS_CONFIG", str(config_path))
+    monkeypatch.setenv("LYNX_BLOCKS_PROTECT_USERS", "7")
+
+    def fail_import():
+        raise ImportError("No module named 'yaml'")
+
+    monkeypatch.setattr(settings, "_load_yaml", fail_import)
+    caplog.set_level(logging.ERROR, logger="lynx_blocks.settings")
+
+    values = SettingsLoader().load()
+
+    assert values["cleanup_fraction"] == DEFAULTS["cleanup_fraction"]  # file value 0.4 ignored
+    assert values["protect_users"] == 7  # environment still applies
+    assert "needs PyYAML" in caplog.text
+    assert str(config_path) in caplog.text

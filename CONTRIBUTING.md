@@ -71,7 +71,9 @@ Before reading a large file, print its outline: `scripts/outline.py [--all] [--n
 
 ## lynx_blocks settings
 
-The plugin reads the machine-wide `~/.local/share/lynx_blocks/config.yaml` file. Set `LYNX_BLOCKS_CONFIG` to use a
+The plugin reads the machine-wide `~/.local/share/lynx_blocks/config.yaml` file. The settings file is read with
+PyYAML only (no fallback parser); PyYAML is required for the file, while a missing file needs no PyYAML. Without
+PyYAML and with a file present, one error is logged and defaults plus environment are used. Set `LYNX_BLOCKS_CONFIG` to use a
 different config path; the file location is independent of `LYNX_BLOCKS_DB`. Environment values override file values,
 which override the defaults below. A missing file uses defaults; unknown keys, invalid values, and malformed files are
 logged and ignored. The running engine checks the file's modification time at session binding, before `select_context`

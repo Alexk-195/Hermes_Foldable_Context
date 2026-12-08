@@ -117,6 +117,7 @@ def test_in_loop_fold_uses_the_loop_budget_and_never_raises():
 
 
 def test_emergency_settings_file_env_and_defaults(tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
     cfg = tmp_path / "c.yaml"
     cfg.write_text("emergency:\n  summaries: false\n  time_budget: 12\n  loop_budget: 0\n  chunk_tokens: 5000\n"
                    "  parallel: 2\n  keep_task: false\n", encoding="utf-8")

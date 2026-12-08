@@ -278,6 +278,7 @@ def test_summary_input_is_the_abstract_for_large_leaves_only(lynx_blocks_db):
 
 
 def test_abstract_settings_file_env_and_defaults(tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
     from context_ops_tool import EngineConfig
     c = EngineConfig.from_env()
     assert (c.abstract_enabled, c.abstract_min_chars, c.abstract_parallel, c.abstract_timeout, c.abstract_model) == (True, 5000, 2, 60.0, "")
@@ -427,6 +428,7 @@ def test_no_text_failure_doubles_the_budget_on_the_next_try(lynx_blocks_db, monk
 
 
 def test_abstract_max_chars_setting_default_file_and_env(tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
     from context_ops_tool import EngineConfig
     c = EngineConfig.from_env()
     assert c.abstract_max_chars == 1500

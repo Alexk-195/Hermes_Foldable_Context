@@ -128,6 +128,7 @@ def test_tool_description_per_style():
 
 
 def test_setting_file_env_and_invalid(tmp_path, monkeypatch, caplog):
+    pytest.importorskip("yaml")
     assert DEFAULTS["id_style"] == "tools_only" and EngineConfig.from_env().id_style == "tools_only"
     path = tmp_path / "c.yaml"
     path.write_text("id_style: suffix\n", encoding="utf-8")

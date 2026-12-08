@@ -2,22 +2,16 @@
 # @keywords SettingsLoader load_settings DEFAULTS LYNX_BLOCKS_CONFIG configuration YAML cache invalid values precedence ops sum protect_users
 """Machine-wide settings for lynx_blocks.
 
-The YAML file is deliberately limited to mappings and scalar values. Hermes supplies PyYAML at runtime; the small
-stdlib fallback keeps the pure plugin tests and standalone use independent of Hermes imports and dependencies.
+The settings file is read with PyYAML only, and only when a file exists and is read. Without PyYAML the defaults
+plus environment variables are used and one clear error is logged if a settings file exists; importing this module
+never requires PyYAML.
 """
 import copy
 import importlib
-import json
 import logging
 import os
-import re
 from pathlib import Path
 from typing import Any
-
-try:
-    yaml = importlib.import_module("yaml")
-except ImportError:  # pure plugin tests do not install Hermes' YAML dependency
-    yaml = None
 
 log = logging.getLogger("lynx_blocks.settings")
 
@@ -80,85 +74,9 @@ _POSITIVE = {"chars_per_token", "sum.timeout", "sum.max_tokens", "emergency.chun
              "ops.target_text", "ops.max_text"}
 
 
-def _strip_comment(line):
-    """Remove a YAML comment marker outside a quoted scalar."""
-    quote = None
-    escaped = False
-    for index, char in enumerate(line):
-        if escaped:
-            escaped = False
-        elif quote == '"' and char == "\\":
-            escaped = True
-        elif quote and char == quote:
-            quote = None
-        elif not quote and char in "'\"":
-            quote = char
-        elif not quote and char == "#" and (index == 0 or line[index - 1].isspace()):
-            return line[:index]
-    if quote:
-        raise ValueError("unterminated quoted scalar")
-    return line
-
-
-def _scalar(text):
-    """Parse the scalar types used by the settings file; unsupported YAML structures fail closed."""
-    if text.startswith('"'):
-        value = json.loads(text)
-        if not isinstance(value, str):
-            raise ValueError("quoted setting must be a string")
-        return value
-    if text.startswith("'"):
-        if len(text) < 2 or not text.endswith("'"):
-            raise ValueError("unterminated quoted scalar")
-        return text[1:-1].replace("''", "'")
-    lowered = text.lower()
-    if lowered in ("true", "false"):
-        return lowered == "true"
-    if lowered in ("null", "~"):
-        return None
-    if re.fullmatch(r"[-+]?[0-9]+", text):
-        return int(text)
-    if re.fullmatch(r"[-+]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?", text):
-        return float(text)
-    if text.startswith(("[", "{", "&", "*", "!", "|", ">")):
-        raise ValueError("only scalar settings and nested mappings are supported")
-    return text
-
-
-def _parse_simple_yaml(text):
-    """Read the settings mapping without a third-party YAML parser."""
-    root = {}
-    stack = [(-2, root)]
-    for line_no, raw in enumerate(text.splitlines(), 1):
-        if "\t" in raw:
-            raise ValueError("line %d: tabs are not supported" % line_no)
-        body = _strip_comment(raw).rstrip()
-        if not body.strip():
-            continue
-        indent = len(body) - len(body.lstrip(" "))
-        if indent % 2:
-            raise ValueError("line %d: indentation must use two-space steps" % line_no)
-        body = body.strip()
-        if body in ("---", "..."):
-            raise ValueError("line %d: YAML document markers are not supported" % line_no)
-        key, separator, value = body.partition(":")
-        key = key.strip()
-        if not separator or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", key):
-            raise ValueError("line %d: expected a mapping key and value" % line_no)
-        while stack[-1][0] >= indent:
-            stack.pop()
-        parent_indent, parent = stack[-1]
-        if indent != parent_indent + 2:
-            raise ValueError("line %d: unexpected indentation" % line_no)
-        if key in parent:
-            raise ValueError("line %d: duplicate key %s" % (line_no, key))
-        if not value.strip():
-            child = {}
-            parent[key] = child
-            stack.append((indent, child))
-        else:
-            parent[key] = _scalar(value.strip())
-    return root
+def _load_yaml():
+    """Import PyYAML; kept as a function so tests can simulate PyYAML being missing."""
+    return importlib.import_module("yaml")
 
 
 def _path_for(key):
@@ -270,8 +188,13 @@ class SettingsLoader:
     def _read(self, path):
         """Parse one existing config file; a broken file falls back to all defaults."""
         try:
+            yaml = _load_yaml()
+        except ImportError:
+            log.error("lynx_blocks: %s needs PyYAML; using defaults and environment", path)
+            return copy.deepcopy(DEFAULTS)
+        try:
             text = path.read_text(encoding="utf-8")
-            data = yaml.safe_load(text) if yaml is not None else _parse_simple_yaml(text)
+            data = yaml.safe_load(text)
         except Exception as exc:
             log.warning("Could not read lynx_blocks config %s: %s; using defaults", path, exc)
             return copy.deepcopy(DEFAULTS)
