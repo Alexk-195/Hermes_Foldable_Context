@@ -51,3 +51,17 @@ Before reading a large file, print its outline: `scripts/outline.py [--all] [--n
   there: send input with `tmux send-keys -t hermes '<text>' Enter`, read the screen with
   `tmux capture-pane -p -t hermes` (`-S -200` for scrollback).
 - The plugin source lives in this repo and is linked into `/home/mint/.hermes_dev/plugins/`.
+- **Start the dev Hermes** (in tmux session `hermes`; never the bare `hermes`):
+  `cd /home/mint/hermes_dev && HERMES_HOME=/home/mint/.hermes_dev scripts/run-in-hermes-env python hermes`
+  (`run-in-hermes-env` applies the worktree's own environment; the first call may sync it, about 1 minute).
+  Dev `config.yaml` (`/home/mint/.hermes_dev/config.yaml`): `context.engine: lynx_blocks` plus the compaction
+  settings from ticket 1010. Without provider credentials in `/home/mint/.hermes_dev` Hermes offers `hermes setup`
+  and does not start a chat; answer `n` and set credentials up together with the user.
+- **Plugin link:** `ln -s /home/mint/lynx_agent/hermes_plugin/lynx_blocks /home/mint/.hermes_dev/plugins/lynx_blocks`.
+  Selecting the engine needs no `plugins.enabled` entry; a `pre_llm_call` hook would (see ticket 1010, Notes).
+- **Check the engine loads without credentials:**
+  `cd /home/mint/hermes_dev && HERMES_HOME=/home/mint/.hermes_dev scripts/run-in-hermes-env python -c "from hermes_cli.config import load_config; from agent.agent_init import _select_context_engine; print(_select_context_engine(load_config()).name)"`
+  prints `lynx_blocks`.
+- **Tests of the pure-logic modules in this repo** (need pytest, which only the Hermes test environment has):
+  `cd /home/mint/lynx_agent && /home/mint/.hermes_dev/installs/*/test-environment/gen-*/venv/bin/python -m pytest -q`
+  (`pytest.ini` points at `hermes_plugin/lynx_blocks/tests/`; `conftest.py` sets `LYNX_BLOCKS_DB` to a temp file).

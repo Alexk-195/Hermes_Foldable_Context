@@ -238,7 +238,7 @@ A tool call and its tool result are folded together, never split (strict provide
 | Source | the `INTEGER PRIMARY KEY AUTOINCREMENT` row number of the `blocks` table in one machine-wide SQLite database; AUTOINCREMENT never reuses a number, even after rows were added in a failed transaction |
 | Location | default `~/.local/share/lynx_blocks/lynx_blocks.db`, overridable with the environment variable `LYNX_BLOCKS_DB`; deliberately not under `HERMES_HOME`, so the live and the dev Hermes share one ID space |
 | Format | `B-` + Crockford Base32 of the row number as shortest big-endian bytes + one Luhn mod 32 check character, exactly like lynx_index `Uid` (1012) |
-| Length | grows slowly: up to 255 blocks 2 payload characters, up to 65 535 4, up to about 16.7 million 5 (plus 1 check character) |
+| Length | payload = ceil(bits/5) characters (measured in 1012): up to 31 blocks 1, up to 1 023 2, up to 32 767 3, up to about 1 million 4, up to about 33.5 million 5; plus 1 check character and `B-` |
 | Concurrency | allocation happens inside the writing transaction; SQLite serialises writers across processes (WAL + `busy_timeout`), so parallel engines and processes never get the same number |
 | Tests | unit tests use a temporary database via `LYNX_BLOCKS_DB`, never the machine-wide file |
 
@@ -345,8 +345,13 @@ and context size over the run.
 - Plugin layout (docs `website/docs/developer-guide/context-engine-plugin.md` L281-305, F-2711D): a directory
   `$HERMES_HOME/plugins/<name>/` whose `__init__.py` exports a `ContextEngine` subclass or `register(ctx)`;
   `context.engine: <name>` activates it. Only one engine can be registered. `clone_for_agent()` must be
-  overridden: the clone opens its own SQLite connection and shares nothing else (no context state in memory). Still to check: does the `pre_llm_call` hook of a
-  user plugin also need a `plugins.enabled` entry?
+  overridden: the clone opens its own SQLite connection and shares nothing else (no context state in memory). Answered in 1011: selecting the engine via `context.engine` needs no
+  `plugins.enabled` entry (`plugins/context_engine/__init__.py` loads `$HERMES_HOME/plugins/<name>/` directly). But that
+  loader hands `register(ctx)` a collector whose `register_hook` is a no-op, so a `pre_llm_call` hook registered there
+  never fires. Hooks only work through the general plugin system (`hermes_cli/plugins.py`, `gate_manifest` in
+  `plugins_discovery.py`): it needs `plugin.yaml` and `plugins.enabled: [lynx_blocks]` for a user plugin (opt-in).
+  With both set, `register(ctx)` runs in the real context (hooks and `register_context_engine` work). Not needed as long
+  as we use `select_context()` and the tool instead of hooks; add `plugins.enabled` only if a hook is wanted.
 - Source location in this repo: `hermes_plugin/lynx_blocks/`, linked into `/home/mint/.hermes_dev/plugins/`.
   Pure-logic modules (ID codec, DSL parser, knowledge tree database) import nothing from Hermes and are tested
   with pytest here; the engine module imports `agent.context_engine` and is tested inside the Hermes worktree.

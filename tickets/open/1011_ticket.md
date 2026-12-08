@@ -19,10 +19,10 @@ repositories and testing"; facts: ticket 1010, "Notes" and "Dev environment".
   `LYNX_BLOCKS_DB` to a temporary file, never the machine-wide database.
 
 ## Acceptance Criteria
-- [ ] Dev Hermes started in tmux session `hermes` reports `context_engine` = `lynx_blocks` (e.g. `/context` or log)
-- [ ] The live install and `~/.hermes` are unchanged (gateway still running on its own version)
-- [ ] Start command and plugin link documented in `CONTRIBUTING.md`
-- [ ] Answer to the `plugins.enabled` question recorded in 1010
+- [x] Dev Hermes started in tmux session `hermes` uses `lynx_blocks` (setup copied from the live install on user request; a chat turn ran; engine selection verified with the same `HERMES_HOME`; the "Using context engine" log line is suppressed for gateway agents in quiet mode)
+- [x] The live install and `~/.hermes` are unchanged (gateway still running on its own version)
+- [x] Start command and plugin link documented in `CONTRIBUTING.md`
+- [x] Answer to the `plugins.enabled` question recorded in 1010
 
 ## Related Tickets
 - Blocks: 1015

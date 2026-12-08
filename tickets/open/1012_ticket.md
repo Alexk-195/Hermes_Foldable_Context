@@ -15,9 +15,9 @@ Sub-ticket of 1010. Port the typo-safe UID scheme of lynx_index to Python for bl
 - Parse ranges `B-a..B-d` and lists `B-a,B-b` into ID lists (used by 1013).
 
 ## Acceptance Criteria
-- [ ] Same test vectors as the Java tests give the same strings (payload and check character)
-- [ ] Every single-character typo and every swap of two neighbouring characters is detected (test over many IDs)
-- [ ] No import from Hermes; tests run with pytest in this repo
+- [x] Same test vectors as the Java tests give the same strings (payload and check character)
+- [x] Every single-character typo and every swap of two neighbouring characters is detected (test over many IDs)
+- [x] No import from Hermes; tests run with pytest in this repo
 
 ## Related Tickets
 - Blocks: 1013, 1014
