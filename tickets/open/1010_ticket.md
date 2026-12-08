@@ -10,6 +10,24 @@ operations. All decisions and facts this ticket needs are collected below. The a
 reset, it is only modified. Usability and a context that stays useful for a long time come first; extra cost
 (cache misses, the SUMMARIZE call) is accepted. Saving money is not the goal of this prototype.
 
+**Central concept: a persistent, traceable tree of knowledge blocks.** The context the LLM sees is a cut
+through this tree. FLD and SUM build it bottom-up; LOD goes back down; nothing in it is ever deleted.
+
+- **Leaves** are the original blocks: user messages, assistant messages, tool calls with their results.
+- **Inner nodes** are made by FLD (a stub written by the LLM) or SUM (a summary from the separate LLM call).
+  Their children are the blocks they replace, which can themselves be inner nodes (group folds). So a long
+  session grows into a hierarchy: raw messages, then topic stubs, then summaries of topics.
+- **Every node** has its block ID, kind, content, author (main LLM, SUM call, emergency `compress()`), the op
+  that created it (raw DSL line, turn, time). Edges are immutable: parent to children (`fold`, `summary`), plus
+  non-tree references (`context`: blocks SUM read but did not replace; `loaded_from`: a LOD result points to
+  what it loaded).
+- **The context is the frontier**: the list of nodes currently rendered, in order. FLD and SUM replace a run of
+  frontier nodes by their new parent. LOD brings children or originals back as a new block linked by
+  `loaded_from`. DRP takes a node off the frontier; the node and its subtree stay in the tree.
+- **Persistent and traceable**: the tree lives in SQLite, independent of Hermes' session rows, survives
+  restarts, and every node can be explained by walking its edges down to the original messages. It can be
+  browsed, exported and later indexed (e.g. as a Lynx source) as a knowledge base of the session.
+
 All Hermes paths are relative to the Lynx source `hermes_agent/` (search with the `Lynx_Search_Agents` MCP
 tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that index only.
 
@@ -181,13 +199,19 @@ A tool call and its tool result are folded together, never split (strict provide
    4. only if still too big, merge the oldest stubs into one index stub listing their IDs.
 6. **Block and operation database** (SQLite under `$HERMES_HOME/plugins/lynx_blocks/`), append-only, no
    `DELETE`:
-   - `blocks`: block ID, session, `message_uid`, role/kind, content hash, created at;
+   - `blocks`: the tree nodes: block ID, session, `message_uid` (leaves only), kind (`leaf`, `fold`,
+     `summary`, `loaded`), content hash, created at, creating op;
+   - `edges`: parent, child, kind (`fold`, `summary`, `context`, `loaded_from`), position among siblings;
+     never updated or deleted;
+   - `frontier`: per session the ordered list of nodes currently rendered, versioned per op, so every past
+     context can be rebuilt;
    - `block_versions`: every content version of a block (original, stub, summary), so nothing is lost;
    - `block_state`: current state per block (`visible`, `folded`, `summarized`, `dropped`) with the op that set
      it, and for folds the group (key) the block belongs to;
    - `ops`: every operation in order: raw DSL line, parsed op, author (main LLM or emergency
      `compress()`), turn, result (`applied` / `rejected` + reason), fill level before and after;
-   - `memory`: FOLD keys and their content for LOAD (dropped blocks are excluded from LOAD and search);
+   - `memory`: FOLD keys as names of inner nodes, for LOAD (originals dropped on user request are excluded
+     from LOAD and search);
    - `usage`: per API call `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size.
    The current context state is derived from these tables, so any past state can be rebuilt. It must reload in
    `bind_session_state` / `on_session_start`, because hygiene and subagents build a fresh engine through
@@ -240,7 +264,7 @@ and context size over the run.
 
 - 1011: Repo setup (Hermes dev clone, venv, dev `HERMES_HOME`, plugin folder) and block ID codec in Python (port of `CrockfordBase32Luhn32` / `Uid`, same test vectors), uid -> ID map
 - 1012: `context_ops` DSL: grammar, parser, validation, error messages, tests (applied and rejected ops)
-- 1013: Block and operation database (SQLite, append-only schema above) and deterministic rendering in
+- 1013: Knowledge tree and operation database (SQLite, append-only schema above) and deterministic rendering in
   `select_context`, replay-data handling
 - 1014: Engine lifecycle: `compress()` with emergency ladder, preflight commit, session binding, clone
 - 1015: Fill-level notices (`pre_llm_call`, tool-result tail), the cleanup trigger, and the SUMMARIZE call via `ctx.llm`
@@ -255,6 +279,8 @@ and context size over the run.
 - [ ] Durable commit and request-only rendering give byte-identical message rendering (test; the system prompt
       rebuilt by Hermes is excluded)
 - [ ] Every stub names its source block IDs; every op is traceable from the database and the context (test)
+- [ ] The knowledge tree is complete: every inner node can be walked down to its original leaves, every
+      frontier state can be rebuilt from the database, and the tree survives a restart (test)
 - [ ] Overflow and gateway hygiene go through our `compress()` and never end in `compression_exhausted` (test)
 - [ ] Cache read/write tokens are logged per call
 
