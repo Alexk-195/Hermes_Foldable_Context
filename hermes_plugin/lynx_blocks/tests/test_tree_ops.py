@@ -142,25 +142,146 @@ def test_load_rejections(store):
     rej(store, "LOD %s..%s" % (E(ids[2]), E(ids[0])), "comes before")
 
 
-def test_load_size_limits_nothing_loaded(store):
+def numbered(store, session, name, count, start=0, role="tool"):
+    """One leaf of ``count`` lines ``name line 1`` .. ``name line N`` (lines are numbered from 1)."""
+    text = "\n".join("%s line %d" % (name, n) for n in range(1, count + 1))
+    return store.register_leaves(session, [Leaf(role, text, "%s-%s" % (session, name))], None)[0]
+
+
+def test_load_room_is_the_only_limit_and_names_the_ways_out(store):
     ids = leaves(store, "S", 4)
     ok(store, "FLD %s..%s a\nFLD %s b" % (E(ids[0]), E(ids[2]), E(ids[3])))
     before = store.frontier("S")
     lod = "LOD %s,%s,%s" % (E(ids[0]), E(ids[1]), E(ids[2]))
-    r = rej(store, lod, "per-call limit 100", max_load_chars=100)
-    assert all("%s %d" % (E(i), len(store.render_block(i, "LOD "))) in r.reason for i in ids[:3])  # sizes listed
-    rej(store, lod, "room left 100", room_chars=100)
+    r = rej(store, lod, "room left before the cleanup line (100 characters", room_chars=100)
+    assert all("%s %d characters, 1 lines" % (E(i), len(store.render_block(i, "LOD "))) in r.reason for i in ids[:3])  # sizes
+    assert "fold other blocks first" in r.reason and "load fewer blocks" in r.reason
     assert store.frontier("S") == before  # nothing loaded
-    assert apply_ops(store, "S", parse_ops(lod), max_load_chars=10000, room_chars=10000)[0].status == "applied"
+    assert apply_ops(store, "S", parse_ops(lod), room_chars=10000)[0].status == "applied"
+    assert not hasattr(tree_ops, "DEFAULT_MAX_LOAD_CHARS")
 
 
-def test_load_limits_are_per_call_cumulative(store):
+def test_load_room_is_cumulative_per_call(store):
     ids = leaves(store, "S", 4)
     ok(store, "FLD %s,%s a\nFLD %s,%s b" % (E(ids[0]), E(ids[1]), E(ids[2]), E(ids[3])))
     one = len(store.render_block(ids[0], "LOD "))
-    res = run(store, "LOD %s\nLOD %s\nLOD %s" % (E(ids[0]), E(ids[1]), E(ids[2])), max_load_chars=one * 2 + 5)
+    res = run(store, "LOD %s\nLOD %s\nLOD %s" % (E(ids[0]), E(ids[1]), E(ids[2])), room_chars=one * 2 + 5)
     assert [r.status for r in res] == ["applied", "applied", "rejected"]
     assert "already loaded in this call" in res[2].reason
+
+
+def test_load_of_a_large_block_op_294_case(store):
+    """Ticket 1018 op 294: a fold whose children are 102 and 25 802 characters was rejected by the per-call limit."""
+    small = store.register_leaves("S", [Leaf("tool", "s" * 91, "S-small")])[0]
+    bigtext = "\n".join("x" * (40 if n < 192 else 39) for n in range(640))  # 640 lines, 25 791 characters
+    big = store.register_leaves("S", [Leaf("tool", bigtext, "S-big")])[0]
+    assert len(store.render_block(small, "LOD ")) == 102 and len(store.render_block(big, "LOD ")) == 25802
+    fold, = ok(store, "FLD %s,%s two tool results" % (E(small), E(big)))
+    size = len(store.render_block(small, "LOD ")) + len(store.render_block(big, "LOD ")) + 2
+    assert size > 25800
+    r = rej(store, "LOD %s" % E(fold.new_block), "do not fit into the room left before the cleanup line (12000 characters",
+            room_chars=12000)
+    assert "%s 25802 characters, 640 lines" % E(big) in r.reason and "%s 102 characters, 1 lines" % E(small) in r.reason
+    assert "LOD %s:<from>-<to>, 640 lines" % E(big) in r.reason and "about" in r.reason
+    res, = ok(store, "LOD %s" % E(fold.new_block), room_chars=40000)  # fits below the cleanup line: loaded
+    assert len(res.content) == size and res.content.endswith(bigtext)
+    assert store.line_ranges(res.new_block) == []  # a whole load stores no range
+
+
+def test_partial_load_lines_header_and_stored_range(store):
+    b = E(numbered(store, "S", "f", 640))
+    ids = store.register_leaves("S", [Leaf("user", "later", "S-later")])
+    bid = block_id.decode(b)
+    fold, = ok(store, "FLD %s stub" % b)
+    res, = ok(store, "LOD %s:3-5" % b)
+    assert res.content == "[LOD %s:3-5 of 640] f line 3\nf line 4\nf line 5" % b
+    assert store.line_ranges(res.new_block) == [(bid, 3, 5, 640)]
+    assert store.targets(res.new_block, "loaded_from") == [bid]
+    assert store.render("S")[-1].text == "[%s] %s" % (E(res.new_block), res.content)  # the loaded block carries the header
+    res2, = ok(store, "LOD %s:638-" % b)  # open end
+    assert res2.content == "[LOD %s:638-640 of 640] f line 638\nf line 639\nf line 640" % b
+    res3, = ok(store, "LOD %s:100-101,%s" % (b, E(ids[0])))  # mixed with a whole item (a frontier block is skipped)
+    assert res3.content.startswith("[LOD %s:100-101 of 640]" % b) and "already in the current context" in res3.reason
+    assert store.info(bid)["state"] == "folded"
+
+
+def test_partial_load_size_check_counts_only_selected_lines(store):
+    b = E(numbered(store, "S", "g", 640))
+    ok(store, "FLD %s stub" % b)
+    rej(store, "LOD %s" % b, "does not fit", room_chars=2000)
+    res, = ok(store, "LOD %s:1-20" % b, room_chars=2000)
+    assert len(res.content) < 2000
+    rej(store, "LOD %s:21-640" % b, "about", room_chars=2000)
+
+
+def test_partial_load_invalid_ranges(store):
+    b = E(numbered(store, "S", "h", 10))
+    fold, = ok(store, "FLD %s stub" % b)
+    for text, fragment in (("%s:0-5" % b, "numbered from 1"), ("%s:5-3" % b, "ends before it starts"),
+                           ("%s:x-3" % b, "bad line range"), ("%s:7" % b, "bad line range"),
+                           ("%s:" % b, "bad line range"), ("%s:1-2..%s" % (b, b), "bad line range")):
+        rej(store, "LOD " + text, fragment)
+    r = rej(store, "LOD %s:11-20" % b, "has only 10 lines")
+    res, = ok(store, "LOD %s:8-99" % b)  # an end past the last line is clamped and said so
+    assert res.content.startswith("[LOD %s:8-10 of 10]" % b) and "has only 10 lines, loading 8-10" in res.reason
+    stub = E(fold.new_block)
+    rej(store, "LOD %s:1-2" % stub, "a line range applies to one block")
+    other = store.register_leaves("S", [Leaf("user", "x", "S-x")])[0]
+    rej(store, "LOD %s:1-1" % E(other), "already in the current context")
+    rej(store, "FLD %s:1-2 stub" % E(other), "only allowed in LOD")
+    rej(store, "LOD %s:1-2" % E(other + 99), "unknown ID")
+
+
+def test_repeated_load_skips_lines_already_in_the_context(store):
+    b = E(numbered(store, "S", "r", 400))
+    ok(store, "FLD %s stub" % b)
+    first, = ok(store, "LOD %s:1-200" % b)
+    again = rej(store, "LOD %s:1-200" % b, "is already in the context as %s" % E(first.new_block))
+    assert "%s:1-200" % b in again.reason
+    rej(store, "LOD %s:50-100" % b, "already in the context as %s" % E(first.new_block))
+    part, = ok(store, "LOD %s:150-260" % b)  # partial overlap: only the missing lines
+    assert part.content == "[LOD %s:201-260 of 400] %s" % (b, "\n".join("r line %d" % n for n in range(201, 261)))
+    assert "already in the context as %s; loading only 201-260" % E(first.new_block) in part.reason
+    gap, = ok(store, "LOD %s:1-400" % b)  # lines 1-260 are in the context: the rest in one piece
+    assert gap.content.startswith("[LOD %s:261-400 of 400]" % b)
+    rej(store, "LOD %s" % b, "already in the context")
+    # a hole in the middle: two pieces in one result block, both stored as ranges
+    c = E(numbered(store, "S", "c", 300))
+    ok(store, "FLD %s stub" % c)
+    mid, = ok(store, "LOD %s:100-200" % c)
+    both, = ok(store, "LOD %s:1-300" % c)
+    assert both.content.count("[LOD") == 2 and "1-99 of 300]" in both.content and "201-300 of 300]" in both.content
+    assert [r[1:] for r in store.line_ranges(both.new_block)] == [(1, 99, 300), (201, 300, 300)]
+    # a copy that was dropped is not in the context any more: the lines can be loaded again
+    ok(store, "DRP %s" % E(mid.new_block))
+    again, = ok(store, "LOD %s:100-200" % c)
+    assert again.content.startswith("[LOD %s:100-200 of 300]" % c)
+
+
+def test_repeated_load_in_the_same_call(store):
+    b = E(numbered(store, "S", "t", 50))
+    ok(store, "FLD %s stub" % b)
+    res = run(store, "LOD %s:1-30\nLOD %s:10-40" % (b, b))
+    assert [r.status for r in res] == ["applied", "applied"] and res[1].content.startswith("[LOD %s:31-40 of 50]" % b)
+    assert E(res[0].new_block) in res[1].reason
+
+
+def test_replace_drops_the_old_copy_in_the_same_op(store):
+    b = E(numbered(store, "S", "p", 400))
+    ok(store, "FLD %s stub" % b)
+    old, = ok(store, "LOD %s:1-100" % b)
+    new, = ok(store, "LOD %s:101-200 replace=%s" % (b, E(old.new_block)))
+    assert store.info(old.new_block)["state"] == "dropped" and old.new_block not in store.frontier("S")
+    assert store.frontier("S")[-1] == new.new_block and "dropped %s" % E(old.new_block) in new.reason
+    # the dropped copy does not count: the same lines are loaded again, in one op that also replaces it
+    again, = ok(store, "LOD %s:101-150 replace=%s" % (b, E(new.new_block)))
+    assert again.content.startswith("[LOD %s:101-150 of 400]" % b)
+    rej(store, "LOD %s:300-310 replace=%s" % (b, E(old.new_block)), "not in the current context")
+    protected_id = store.frontier("S")[-1]
+    before = store.frontier("S")
+    rej(store, "LOD %s:300-310 replace=%s" % (b, E(protected_id)), "protected", protected={protected_id})
+    assert store.frontier("S") == before  # an invalid replace= loads nothing
+    rej(store, "LOD %s:1-5 r=%s,%s" % (b, E(protected_id), E(protected_id)), "protected", protected={protected_id})
 
 
 # ------------------------------------------------------------------ DRP

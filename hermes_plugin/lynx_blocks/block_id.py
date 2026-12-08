@@ -1,5 +1,5 @@
 # @file_purpose Block ID codec: B- prefix, Crockford Base32, Luhn mod 32 check character; parsing of ID lists with ranges kept as endpoints
-# @keywords block_id encode decode B- Crockford Base32 Luhn mod 32 check character InvalidBlockIdError BlockIdListError parse_id_items IdRange format_item range lookalike probable typo shortest big-endian
+# @keywords block_id encode decode B- Crockford Base32 Luhn mod 32 check character InvalidBlockIdError BlockIdListError parse_id_items IdRange format_item range LineRange line range lookalike probable typo shortest big-endian
 """Typo-safe block IDs, a faithful Python port of lynx_index ``Uid`` and ``CrockfordBase32Luhn32``.
 
 A block ID is ``B-<payload><check>``, e.g. ``B-1Y``. The payload is the machine-wide block row number
@@ -19,7 +19,9 @@ other sessions' blocks lie between a and d. The database layer (ticket 1014) res
 
 No Hermes imports: this module is pure Python.
 """
+import re
 from dataclasses import dataclass
+from typing import Optional
 
 PREFIX = "B"
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -176,18 +178,48 @@ class IdRange:
     end: int
 
 
+@dataclass(frozen=True)
+class LineRange:
+    """A line range of one block, ``B-x:<from>-<to>`` or ``B-x:<from>-`` (``end`` None = to the last line); lines are
+    1-based and inclusive like ``read_file_lines`` (ticket 1020). Only ``LOD`` takes such items."""
+
+    block: int
+    start: int
+    end: Optional[int] = None
+
+
 def format_item(item):
-    """``int`` -> ``B-x``, :class:`IdRange` -> ``B-a..B-d``."""
+    """``int`` -> ``B-x``, :class:`IdRange` -> ``B-a..B-d``, :class:`LineRange` -> ``B-x:1-200`` / ``B-x:300-``."""
+    if isinstance(item, LineRange):
+        return "%s:%d-%s" % (encode(item.block), item.start, "" if item.end is None else item.end)
     if isinstance(item, IdRange):
         return "%s..%s" % (encode(item.start), encode(item.end))
     return encode(item)
 
 
-def parse_id_items(text, max_items=DEFAULT_MAX_ITEMS):
+def _parse_line_range(item):
+    """``B-x:<from>-<to>`` or ``B-x:<from>-`` -> :class:`LineRange`; raises :class:`InvalidBlockIdError` with a reason
+    that says what is wrong with the range (the ID part is checked like any ID)."""
+    left, _, right = item.partition(":")
+    block = decode(left)
+    m = re.fullmatch(r"\s*(\d+)\s*-\s*(\d*)\s*", right)
+    if not m:
+        raise InvalidBlockIdError(item, "bad line range '%s', expected B-x:<from>-<to> or B-x:<from>- (1-based, inclusive)"
+                                  % right.strip())
+    start, end = int(m.group(1)), (int(m.group(2)) if m.group(2) else None)
+    if start < 1:
+        raise InvalidBlockIdError(item, "line range starts at %d, lines are numbered from 1" % start)
+    if end is not None and end < start:
+        raise InvalidBlockIdError(item, "line range %d-%d ends before it starts" % (start, end))
+    return LineRange(block, start, end)
+
+
+def parse_id_items(text, max_items=DEFAULT_MAX_ITEMS, allow_lines=False):
     """Parse a list and/or range expression into a list of items: block numbers (``int``) and :class:`IdRange`.
 
     Items are separated by ``,`` (blanks around items are ignored); an item is a single ID (``B-a``) or a
     range ``B-a..B-d``. The result keeps the order written; equal items are removed (first occurrence wins).
+    With ``allow_lines`` (LOD) an item may also be a line range ``B-x:<from>-<to>`` / ``B-x:<from>-`` (:class:`LineRange`).
     A range is kept as endpoints and not expanded, so ``max_items`` counts items, not blocks; the limit on
     resolved blocks is applied by the database layer.
 
@@ -203,7 +235,11 @@ def parse_id_items(text, max_items=DEFAULT_MAX_ITEMS):
             errors.append(("", "empty item (stray comma)"))
             continue
         try:
-            if ".." in item:
+            if ":" in item:
+                if not allow_lines:
+                    raise InvalidBlockIdError(item, "line ranges (B-x:<from>-<to>) are only allowed in LOD")
+                entry = _parse_line_range(item)
+            elif ".." in item:
                 left, _, right = item.partition("..")
                 entry = IdRange(decode(left), decode(right))
             else:

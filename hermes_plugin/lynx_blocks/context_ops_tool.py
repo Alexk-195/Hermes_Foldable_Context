@@ -1,5 +1,5 @@
 # @file_purpose The context_ops tool: schema text, EngineConfig from env, run_context_ops (register rows, protection, parse, apply, report with fill level), stub summariser
-# @keywords context_ops_tool TOOL_SCHEMA EngineConfig run_context_ops stub_summariser fill_line protection keep_users keep_pairs cleanup_fraction max_load_chars LYNX_BLOCKS_PROTECT_USERS LYNX_BLOCKS_SUM_STUB tool result loaded content
+# @keywords context_ops_tool TOOL_SCHEMA EngineConfig run_context_ops stub_summariser fill_line protection keep_users keep_pairs cleanup_fraction partial LOD line range LYNX_BLOCKS_PROTECT_USERS LYNX_BLOCKS_SUM_STUB tool result loaded content
 """Tool side of the engine (ticket 1015): pure Python, no Hermes imports.
 
 How LOD content reaches the model exactly once: ``apply_ops(..., loaded_to_frontier=False)`` records the loaded
@@ -19,13 +19,13 @@ try:
     from .message_blocks import protected_blocks, real_user_blocks, register_messages
     from .ops_parser import OpsLimits, parse_ops
     from .settings import DEFAULTS, SettingsLoader
-    from .tree_ops import DEFAULT_MAX_LOAD_CHARS, apply_ops
+    from .tree_ops import apply_ops
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import block_id
     from message_blocks import protected_blocks, real_user_blocks, register_messages
     from ops_parser import OpsLimits, parse_ops
     from settings import DEFAULTS, SettingsLoader
-    from tree_ops import DEFAULT_MAX_LOAD_CHARS, apply_ops
+    from tree_ops import apply_ops
 
 TOOL_NAME = "context_ops"
 CHARS_PER_TOKEN = DEFAULTS["chars_per_token"]  # rough estimate used for the fill level
@@ -34,7 +34,9 @@ TOOL_DESCRIPTION = (
     "Edit your own context. Every message in your context starts with a block ID like [B-7K3Q]. "
     "One op per line in `ops`:\n"
     "FLD <ids> <stub>  fold blocks into one short stub you write (lossless; the stub lists its sources)\n"
-    "LOD <ids>  load back what a stub or summary stands for (arrives in this tool result)\n"
+    "LOD <ids>  load back what a stub or summary stands for (arrives in this tool result); only the room before the cleanup line "
+    "limits it. Part of a big block: B-x:<from>-<to> or B-x:<from>- (lines, 1-based); lines already in your context are skipped; "
+    "replace=<ids> drops the old copy (call and result)\n"
     "DRP <ids>  drop what is no longer needed; u=<real user ID> is optional. With u=, dropped blocks cannot be loaded/searched. "
     "FLD keeps a stub; DRP does not.\n"
     "SUM [c=<ids>] r=<ids> [focus]  a summary replaces the r blocks (c = read-only background)\n"
@@ -57,21 +59,13 @@ TOOL_SCHEMA = {
 }
 
 
-def _env_int(name, default):
-    try:
-        return int(os.environ[name])
-    except (KeyError, ValueError):
-        return default
-
-
 @dataclass
 class EngineConfig:
     """Runtime settings; ``from_env`` applies defaults, the machine config file, then ``LYNX_BLOCKS_*`` overrides.
 
     * ``keep_users`` (N, default 2): real user messages protected before the current one (``LYNX_BLOCKS_PROTECT_USERS``);
     * ``keep_pairs`` (K, default 3): newest tool pairs of the running turn that are protected (``LYNX_BLOCKS_PROTECT_PAIRS``);
-    * ``max_load_chars``: LOD limit per call in rendered characters (``LYNX_BLOCKS_MAX_LOAD_CHARS``);
-    * ``cleanup_fraction``: LOD may not take the fill above this share of the context window (0 = no such limit;
+    * ``cleanup_fraction``: LOD (the only LOD limit; whole block or lines ``B-x:<from>-<to>``) may not take the fill above this share of the context window (0 = no such limit;
       ``LYNX_BLOCKS_CLEANUP_FRACTION``, default 0.65; the cleanup notice of ticket 1017 uses the same line);
     * ``emergency_fraction``: the emergency line, share of the window above which ``should_compress`` is True and
       ``update_model`` sets ``threshold_tokens`` (``LYNX_BLOCKS_EMERGENCY_FRACTION``, default 0.90);
@@ -92,7 +86,6 @@ class EngineConfig:
 
     keep_users: int = DEFAULTS["protect_users"]
     keep_pairs: int = DEFAULTS["protect_pairs"]
-    max_load_chars: int = DEFAULT_MAX_LOAD_CHARS
     cleanup_fraction: float = DEFAULTS["cleanup_fraction"]
     emergency_fraction: float = DEFAULTS["emergency_fraction"]
     emergency_target: float = DEFAULTS["emergency_target"]
@@ -134,7 +127,6 @@ class EngineConfig:
         self.sum_max_tokens = values["sum"]["max_tokens"]
         self.db = values["db"]
         self.limits = OpsLimits(**values["ops"])
-        self.max_load_chars = _env_int("LYNX_BLOCKS_MAX_LOAD_CHARS", DEFAULT_MAX_LOAD_CHARS)
         return True
 
 
@@ -189,7 +181,7 @@ def run_context_ops(store, session, args, messages, *, config, is_real_user_msg,
     before = store.fill_chars(session)
     results = apply_ops(store, session, ops, author="main_llm", turn=turn, protected=protected,
                         is_real_user=real_users, summariser=summariser, max_ids=config.limits.max_ids,
-                        max_load_chars=config.max_load_chars, room_chars=_room_chars(config, context_length, before),
+                        room_chars=_room_chars(config, context_length, before),
                         loaded_to_frontier=False)
     applied = sum(1 for r in results if r.status == "applied")
     lines = ["context_ops: %d applied, %d rejected" % (applied, len(results) - applied)]

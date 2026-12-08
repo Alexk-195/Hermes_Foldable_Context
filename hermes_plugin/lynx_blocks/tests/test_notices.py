@@ -437,3 +437,7 @@ def test_older_notice_rows_without_a_step_count_as_level_one(store):
     assert hooks.pre_llm_call(session_id=S, user_message="x") is None
     usage(store, 620)
     assert hooks.pre_llm_call(session_id=S, user_message="x")
+
+
+def test_syntax_reminder_mentions_partial_lod():
+    assert "B-x:<from>-<to>" in notices.SYNTAX_REMINDER  # ticket 1020

@@ -33,6 +33,8 @@ file:./tickets/done/1019_ticket.md:# Ticket 1019: Config file for lynx_blocks se
 file:./tickets/done/1019_ticket_result.md:# Ticket 1019 Result
 file:./tickets/done/1021_ticket.md:# Ticket 1021: Rejection messages for protected blocks name the rule and the way out
 file:./tickets/done/1021_ticket_result.md:# Ticket 1021 Result
+file:./tickets/done/1022_ticket.md:# Ticket 1022: Emergency brake inside a tool loop and repeated cleanup notices
+file:./tickets/done/1022_ticket_result.md:# Ticket 1022 Result
 file:./tickets/done/1026_ticket.md:# Ticket 1026: DRP always allowed, u= optional
 file:./tickets/done/1026_ticket_result.md:# Ticket 1026 Result
 

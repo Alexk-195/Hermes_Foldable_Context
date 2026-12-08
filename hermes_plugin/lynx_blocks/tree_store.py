@@ -82,7 +82,10 @@ CREATE TABLE IF NOT EXISTS edges (
     to_block INTEGER NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('fold', 'summary', 'context', 'loaded_from', 'authorised_by')),
     position INTEGER NOT NULL,
-    op_id INTEGER
+    op_id INTEGER,
+    line_from INTEGER,
+    line_to INTEGER,
+    line_total INTEGER
 );
 CREATE INDEX IF NOT EXISTS edges_from ON edges (from_block, kind, position);
 CREATE TABLE IF NOT EXISTS frontier (
@@ -144,6 +147,10 @@ CREATE INDEX IF NOT EXISTS notices_session ON notices (session, id);
 USAGE_COLUMNS = (("window_tokens", "INTEGER"), ("op_id", "INTEGER"), ("source", "TEXT NOT NULL DEFAULT 'main'"))
 # column added to ``notices`` (ticket 1022): the notice step reached (NULL in older rows: 1 for ``notice``, 0 for ``rearm``)
 NOTICE_COLUMNS = (("step", "INTEGER"),)
+# columns added to ``edges`` (ticket 1020): the line range of a partial ``loaded_from`` edge (NULL = the whole block);
+# ``line_total`` is the block's line count at that time. Indexed by target for the "already in the context" check.
+EDGE_COLUMNS = (("line_from", "INTEGER"), ("line_to", "INTEGER"), ("line_total", "INTEGER"))
+EDGES_TO_INDEX = "CREATE INDEX IF NOT EXISTS edges_to ON edges (to_block, kind)"
 TABLES = ("blocks", "block_files", "block_state", "edges", "frontier", "ops", "usage", "commits", "notices")
 TRIGGERS = "".join(
     "CREATE TRIGGER IF NOT EXISTS %s_no_%s BEFORE %s ON %s BEGIN SELECT RAISE(ABORT, 'lynx_blocks: append-only'); END;\n"
@@ -178,6 +185,15 @@ class Rendered:
 def db_path_from_env():
     """Effective database path: environment, config file, then the machine-wide default."""
     return Path(load_settings()["db"])
+
+
+def split_lines(text):
+    """Lines of a block text, numbered from 1 by the position in the list: split at ``\\n``; one trailing newline does
+    not add an empty last line."""
+    lines = text.split("\n")
+    if len(lines) > 1 and lines[-1] == "":
+        lines.pop()
+    return lines
 
 
 def span(ids):
@@ -237,9 +253,11 @@ class _Tx:
         self.conn.execute("INSERT INTO block_state (block_id, state, node, op_id) VALUES (?,?,?,?)",
                           (bid, state, node, op_id))
 
-    def add_edge(self, from_block, to_block, kind, position, op_id):
-        self.conn.execute("INSERT INTO edges (from_block, to_block, kind, position, op_id) VALUES (?,?,?,?,?)",
-                          (from_block, to_block, kind, position, op_id))
+    def add_edge(self, from_block, to_block, kind, position, op_id, lines=None):
+        """``lines``: ``(first, last, total)`` for a partial ``loaded_from`` edge (ticket 1020), else None."""
+        first, last, total = lines or (None, None, None)
+        self.conn.execute("INSERT INTO edges (from_block, to_block, kind, position, op_id, line_from, line_to, line_total) "
+                          "VALUES (?,?,?,?,?,?,?,?)", (from_block, to_block, kind, position, op_id, first, last, total))
 
     def set_frontier(self, session, op_id, ids):
         """Write the full frontier snapshot that is valid from ``op_id`` on."""
@@ -273,6 +291,11 @@ class Store:
             for name, decl in USAGE_COLUMNS:
                 if name not in have:
                     self.conn.execute("ALTER TABLE usage ADD COLUMN %s %s" % (name, decl))
+            have = {r["name"] for r in self.conn.execute("PRAGMA table_info(edges)")}
+            for name, decl in EDGE_COLUMNS:
+                if name not in have:
+                    self.conn.execute("ALTER TABLE edges ADD COLUMN %s %s" % (name, decl))
+            self.conn.execute(EDGES_TO_INDEX)
             have = {r["name"] for r in self.conn.execute("PRAGMA table_info(notices)")}
             for name, decl in NOTICE_COLUMNS:
                 if name not in have:
@@ -454,6 +477,29 @@ class Store:
         """Ordered ``to_block`` numbers of the edges of ``kind`` leaving ``bid``."""
         return [r[0] for r in self.conn.execute(
             "SELECT to_block FROM edges WHERE from_block = ? AND kind = ? ORDER BY position", (bid, kind))]
+
+    def loaded_edges(self, source):
+        """Every ``loaded_from`` edge that points at ``source``: ``(loaded block, first line, last line, total lines)``;
+        the line columns are None for a load of the whole block. Oldest first."""
+        return [tuple(r) for r in self.conn.execute(
+            "SELECT from_block, line_from, line_to, line_total FROM edges WHERE to_block = ? AND kind = 'loaded_from' "
+            "ORDER BY id", (source,))]
+
+    def line_ranges(self, loaded):
+        """The partial ``loaded_from`` edges of a loaded block: ``(source, first, last, total)`` (whole loads omitted)."""
+        return [tuple(r) for r in self.conn.execute(
+            "SELECT to_block, line_from, line_to, line_total FROM edges WHERE from_block = ? AND kind = 'loaded_from' "
+            "AND line_from IS NOT NULL ORDER BY position", (loaded,))]
+
+    def lines(self, bid):
+        """The content of a block as a list of lines (see :func:`split_lines`)."""
+        return split_lines(self.content(bid))
+
+    def render_lines(self, bid, first, last, label="LOD "):
+        """A part of a block, lines ``first``..``last`` (1-based, inclusive): ``[LOD B-x:1-200 of 640] <lines>``."""
+        lines = self.lines(bid)
+        return "[%s%s:%d-%d of %d] %s" % (label, block_id.encode(bid), first, last, len(lines),
+                                          "\n".join(lines[first - 1:last]))
 
     def children(self, bid):
         """Children of an inner node (the blocks it replaced), one level; empty for leaves and loaded blocks."""

@@ -37,14 +37,14 @@ left before the cleanup line (`_room_chars`, LOD may not lift the fill above `cl
      ("paging" through a large block).
 
 ## Acceptance Criteria
-- [ ] No per-call limit exists any more (code, settings, config example, docs); the case from op 294 (a fold
+- [x] No per-call limit exists any more (code, settings, config example, docs); the case from op 294 (a fold
       whose children are 102 + 25 802 characters) loads when it fits below the cleanup line (test)
-- [ ] A LOD that would lift the fill above the cleanup line is rejected with a message that names folding and partial LOD as
+- [x] A LOD that would lift the fill above the cleanup line is rejected with a message that names folding and partial LOD as
       ways out, including its line count (test)
-- [ ] `LOD B-x:<from>-<to>` loads exactly those lines; invalid ranges are rejected with clear messages (tests)
-- [ ] The line range is stored as a reference and shown in the rendered header (test)
-- [ ] A range already in the context is not loaded twice; partial overlap loads only the missing lines (tests)
-- [ ] Tool description and notice mention partial LOD; all existing tests still pass
+- [x] `LOD B-x:<from>-<to>` loads exactly those lines; invalid ranges are rejected with clear messages (tests)
+- [x] The line range is stored as a reference and shown in the rendered header (test)
+- [x] A range already in the context is not loaded twice; partial overlap loads only the missing lines (tests)
+- [x] Tool description and notice mention partial LOD; all existing tests still pass
 
 ## Notes
 - Start after 1019 is merged: 1019 moves all settings (including `max_load_chars`) into one settings module and

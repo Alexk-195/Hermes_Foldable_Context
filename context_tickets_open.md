@@ -8,8 +8,6 @@ file:./tickets/open/1010_ticket.md:# Ticket 1010: Hermes Agent plugin `lynx_bloc
 file:./tickets/open/1010_ticket_result.md:# Ticket 1010 Result
 file:./tickets/open/1020_ticket.md:# Ticket 1020: LOD of large blocks: no per-call limit, only the cleanup line; partial LOD
 file:./tickets/open/1020_ticket_result.md:# Ticket 1020 Result
-file:./tickets/open/1022_ticket.md:# Ticket 1022: Emergency brake inside a tool loop and repeated cleanup notices
-file:./tickets/open/1022_ticket_result.md:# Ticket 1022 Result
 file:./tickets/open/1023_ticket.md:# Ticket 1023: Block ID rendering that the model does not imitate
 file:./tickets/open/1023_ticket_result.md:# Ticket 1023 Result
 file:./tickets/open/1024_ticket.md:# Ticket 1024: Emergency folds as summaries; headlines for leaves; LOD instead of re-reading

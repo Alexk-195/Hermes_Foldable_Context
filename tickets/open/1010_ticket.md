@@ -98,7 +98,7 @@ sometimes write them; the database stores the canonical code.
 | Code | Op | Syntax | Effect |
 |---|---|---|---|
 | `FLD` | FOLD | `FLD B-x stub` / `FLD B-a..B-d stub` / `FLD B-a,B-c,B-f stub` | create a new inner node with its own block ID over the given blocks; one stub `[B-n = FLD B-a..B-d] stub` takes the place of the first block, the others vanish from the context |
-| `LOD` | LOAD | `LOD B-x`, several at once: `LOD B-a..B-d,B-x` | bring back content as the tool result: the children of an inner node, or the original of a folded, summarized or dropped-stub block |
+| `LOD` | LOAD | `LOD B-x`, several at once: `LOD B-a..B-d,B-x`; part of a block: `LOD B-x:<from>-<to>`, `LOD B-x:<from>-` (1020); with `replace=<ids>` | bring back content as the tool result: the children of an inner node, or the original of a folded, summarized or dropped-stub block, or only the given lines of one block |
 | `DRP` | DROP | `DRP B-x` / `DRP B-x u=B-y` | remove from the context, no stub, for any unprotected block; the model decides. It stays loadable by its ID. With the optional `u=` (a real user message that asked to forget it) it is no longer loadable or searchable. File and rows always stay, the block is marked `dropped` |
 | `SUM` | SUMMARIZE | `SUM c=B-a,B-b r=B-c..B-f focus text` | separate LLM call writes a summary of the `r` blocks, reading the `c` blocks as background; the summary becomes a new block that replaces the `r` blocks; we append the source list |
 
@@ -119,8 +119,18 @@ sometimes write them; the database stores the canonical code.
   are reported in the result.
 - **Size check before loading**: the engine adds up the size of all requested items; the LOD is applied only if
   the fill after loading stays below the cleanup line. There is no per-call limit (removed in 1020). If it does
-  not fit, nothing is loaded; the result lists each item with its size and the ways out (fold first, load
-  fewer, load a line range `LOD B-x:<from>-<to>`, 1020).
+  not fit, nothing is loaded; the result lists each item with its size and line count and the ways out (fold first,
+  load fewer, load a line range `LOD B-x:<from>-<to>`, with a hint how many lines fit; 1020).
+- **Partial LOD (1020)**: `LOD B-x:<from>-<to>` and `B-x:<from>-` load lines of one block (1-based, inclusive, a `to`
+  past the end is clamped, a `from` past the end or `to` < `from` is rejected); items can be mixed with whole IDs.
+  Only a single block (leaf or loaded block) takes a range, not a stub with children. The item header shows the range
+  (`[LOD B-x:1-200 of 640]`) and the `loaded_from` edge stores it (columns `line_from`, `line_to`, `line_total`;
+  NULL = whole block). The size check counts only the selected lines.
+- **Repeated LOD (1020)**: lines that an earlier LOD result still carries in the context (the result row is on the
+  frontier, not folded or dropped) are not loaded again: "B-x:1-200 is already in the context as B-y"; a partial overlap
+  loads only the missing lines (several pieces if needed) and says so. `LOD B-x:300-400 replace=B-y` (alias `r=`) also
+  drops the old copy `B-y` with the DRP rules (protection, the tool call together with its result; an invalid
+  `replace=` rejects the whole op), and the dropped copy does not count as being in the context.
 - The loaded content arrives as the `context_ops` tool result, each item headed by its source reference
   (`[LOD B-7K3Q] ...`), so the result is one new block that can be folded again later. (1015: the tool result row
   itself is that block, a normal leaf; the `loaded` block of the tree is only the record with its `loaded_from` edges
@@ -318,7 +328,7 @@ A tool call and its tool result are folded together, never split (strict provide
 | `fold` | new FLD node | each folded block | `FLD` |
 | `summary` | SUM node | each replaced block (`r=`) | `SUM` |
 | `context` | SUM node | each block it only read (`c=`) | `SUM` |
-| `loaded_from` | LOD result block | each loaded block | `LOD` |
+| `loaded_from` | LOD result block | each loaded block; a partial LOD also stores the line range on the edge (`line_from`, `line_to`, `line_total`, 1020) | `LOD` |
 | `authorised_by` | dropped original | the user block that asked for it (`u=`) | `DRP` |
 
 The database holds no block content and the block files hold no metadata: the files are the content, the

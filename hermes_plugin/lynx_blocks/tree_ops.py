@@ -1,5 +1,5 @@
 # @file_purpose Semantics of the context_ops ops on the knowledge tree: apply_ops runs FLD LOD DRP SUM in one transaction with per-op validation and results
-# @keywords tree_ops apply_ops OpResult format_results resolve_items FLD LOD DRP SUM summariser protected is_real_user max_load_chars room_chars tool pair frontier order range resolution authorised_by loaded_from
+# @keywords tree_ops apply_ops OpResult format_results resolve_items FLD LOD DRP SUM summariser protected is_real_user room_chars LineRange line range partial LOD replace tool pair frontier order range resolution authorised_by loaded_from
 """Apply parsed ``context_ops`` ops (see :mod:`ops_parser`) to the knowledge tree (ticket 1014, ticket 1010
 "Operations", "Protected").
 
@@ -16,6 +16,9 @@ Rules, in the order they are checked:
   ``not in the current context`` (exists, but folded, summarized or dropped);
 * FLD, SUM ``r=``, DRP act only on context nodes that are not protected and whose tool pair is complete in the
   op; FLD/SUM/DRP are all-or-nothing per op, LOD validates each reference on its own;
+* LOD (ticket 1020): the only limit is the room before the cleanup line; items may be line ranges ``B-x:<from>-<to>``
+  (stored on the ``loaded_from`` edge, shown in the item header); lines that an earlier LOD result still carries in the
+  context are not loaded again; ``replace=<ids>`` drops old copies in the same op (DRP rules);
 * DRP drops any unprotected block; optional ``u=`` records a real user's request and prevents later loading.
 
 The caller passes the protection inputs (``protected``: set of block numbers; ``is_real_user``: callable or set)
@@ -37,8 +40,6 @@ try:
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import block_id
     from ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SumOp
-
-DEFAULT_MAX_LOAD_CHARS = 20000
 
 
 @dataclass
@@ -79,7 +80,7 @@ def format_results(results):
 class _Call:
     """State of one apply_ops call: the working frontier and the limits."""
 
-    def __init__(self, store, tx, session, frontier, protected, is_real_user, summariser, max_ids, max_load_chars,
+    def __init__(self, store, tx, session, frontier, protected, is_real_user, summariser, max_ids,
                  room_chars, pool, presums=None, loaded_to_frontier=True):
         self.store, self.tx, self.session = store, tx, session
         self.presums = presums or {}  # id(SumOp) -> result of presummarize
@@ -92,9 +93,10 @@ class _Call:
             else frozenset(is_real_user).__contains__
         self.summariser = summariser
         self.max_ids = max_ids
-        self.max_load_chars = max_load_chars
         self.room_chars = room_chars
         self.loaded_total = 0  # characters loaded by earlier LOD ops of this call
+        self.call_loads = []  # (source, first line, last line, loaded block) of earlier LOD ops of this call
+        self._tool_leaves = None
         self.loaded_to_frontier = loaded_to_frontier
 
     def take(self, kind):
@@ -284,52 +286,195 @@ class _Call:
         self.replace_in_frontier(ids, None)
         return None, None, ""
 
+    # ---------------------------------------------------------------- LOD
+
+    def tool_leaf_ids(self):
+        """Tool result leaves of the frontier at the start of the call (a LOD result is delivered as one)."""
+        if self._tool_leaves is None:
+            ids = list(self.frontier)
+            self._tool_leaves = set()
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                self._tool_leaves.update(r[0] for r in self.store.conn.execute(
+                    "SELECT id FROM blocks WHERE kind = 'leaf' AND role = 'tool' AND id IN (%s)"
+                    % ",".join("?" * len(chunk)), chunk))
+        return self._tool_leaves
+
+    def holder(self, loaded, exclude):
+        """The context block that carries the text of the loaded block ``loaded``, or None when that text is not in the
+        context (not delivered yet, folded, dropped). With ``loaded_to_frontier=False`` the carrier is the tool result
+        leaf that contains the text (ticket 1015)."""
+        on = set(self.frontier)
+        if loaded in on:
+            return None if loaded in exclude else loaded
+        text = self.store.content(loaded)
+        for b in sorted(self.tool_leaf_ids()):
+            if b in on and b not in exclude and text in self.store.content(b):
+                return b
+        return None
+
+    def covered(self, source, exclude):
+        """Line ranges of ``source`` that are in the context as earlier LOD results: ``(first, last, holder)``.
+        ``exclude``: blocks that are about to be dropped (``replace=``) and so do not count."""
+        out, total = [], len(self.store.lines(source))
+        for loaded, first, last, _ in self.store.loaded_edges(source):
+            holder = self.holder(loaded, exclude)
+            if holder is not None:
+                out.append((1, total, holder) if first is None else (first, last, holder))
+        out += [(first, last, new) for b, first, last, new in self.call_loads if b == source]
+        return out
+
     def load(self, op, op_id):
-        items, skipped = [], []  # items: blocks whose content is loaded
-        refs = self.resolve(op.ids, False, "LOD", skipped)
-        for ref in refs:
-            err = self.readable(ref)
-            if err:
-                skipped.append("%s: %s" % (_name(ref), err))
+        skipped, notes = [], []
+        replace = self.resolve(op.r, True, "replace=") if op.r else []
+        if replace:  # same rules as DRP; an invalid replace= rejects the whole op, nothing is loaded
+            self.check_removable(replace, "LOD replace=")
+        wanted = {}  # block -> [(first, last)] in written order of the first mention
+
+        def want(b, first, last):
+            wanted.setdefault(b, []).append((first, last))
+
+        for item in op.ids:
+            if isinstance(item, block_id.LineRange):
+                self.want_lines(item, want, skipped, notes)
                 continue
-            kids = self.store.children(ref)
-            if kids:  # inner node: its children, one level
-                found = kids
-            elif ref in self.frontier:
-                skipped.append("%s: already in the current context" % _name(ref))
+            for ref in self.resolve([item], False, "LOD", skipped):
+                err = self.readable(ref)
+                if err:
+                    skipped.append("%s: %s" % (_name(ref), err))
+                    continue
+                kids = self.store.children(ref)
+                if kids:  # inner node: its children, one level
+                    found = kids
+                elif ref in self.frontier:
+                    skipped.append("%s: already in the current context" % _name(ref))
+                    continue
+                else:
+                    found = [ref]
+                for b in found:
+                    want(b, 1, len(self.store.lines(b)))
+        segments = []  # (block, first, last, total, whole)
+        for b, ranges in wanted.items():
+            total = len(self.store.lines(b))
+            asked = _union(ranges)
+            have = self.covered(b, set(replace))
+            missing = _subtract(asked, [(f, l) for f, l, _ in have])
+            if missing and missing != asked and self.store.info(b)["kind"] in ("fold", "summary"):
+                missing = [(1, total)]  # a stub is loaded whole or not at all
+            label = _name(b) if asked == [(1, total)] else ",".join("%s:%d-%d" % (_name(b), f, l) for f, l in asked)
+            holders = []
+            for f, l, h in have:
+                if any(f <= al and l >= af for af, al in asked) and _name(h) not in holders:
+                    holders.append(_name(h))
+            if not missing:
+                skipped.append("%s is already in the context as %s" % (label, ", ".join(holders)))
                 continue
-            else:
-                found = [ref]
-            for b in found:
-                if b not in items:
-                    items.append(b)
-        if not items:
-            raise _Reject("nothing to load; " + "; ".join(skipped))
-        parts = [self.store.render_block(b, "LOD ") for b in items]
-        sizes = ", ".join("%s %d" % (_name(b), len(p)) for b, p in zip(items, parts))
+            if missing != asked and holders:
+                notes.append("%s: lines already in the context as %s; loading only %s"
+                             % (label, ", ".join(holders), ",".join("%d-%d" % m for m in missing)))
+            segments += [(b, f, l, total, (f, l) == (1, total)) for f, l in missing]
+        if not segments:
+            raise _Reject("nothing to load; " + "; ".join(skipped + notes))
+        parts = [self.store.render_block(b, "LOD ") if whole or self.store.info(b)["kind"] in ("fold", "summary")
+                 else self.store.render_lines(b, f, l) for b, f, l, _, whole in segments]
         text = "\n\n".join(parts)
-        total = len(text)
-        if self.loaded_total + total > self.max_load_chars:
-            raise _Reject("too large to load: %d characters (%d already loaded in this call) exceed the per-call "
-                          "limit %d; sizes: %s; ask for fewer blocks" % (total, self.loaded_total,
-                                                                         self.max_load_chars, sizes))
-        if self.room_chars is not None and self.loaded_total + total > self.room_chars:
-            raise _Reject("too large to load: %d characters (%d already loaded in this call) exceed the room left "
-                          "%d; sizes: %s; ask for fewer blocks or clean up first"
-                          % (total, self.loaded_total, self.room_chars, sizes))
+        total_chars = len(text)
+        if self.room_chars is not None and self.loaded_total + total_chars > self.room_chars:
+            raise _Reject(self.too_large(segments, parts, total_chars))
         new = self.tx.new_block(self.take("loaded"), text, op_id)
-        for i, b in enumerate(items):
-            self.tx.add_edge(new, b, "loaded_from", i, op_id)
+        for i, (b, f, l, total, whole) in enumerate(segments):
+            self.tx.add_edge(new, b, "loaded_from", i, op_id, None if whole else (f, l, total))
+            self.call_loads.append((b, f, l, new))
+        for b in replace:
+            self.tx.set_state(b, "dropped", None, op_id)
+        if replace:
+            self.replace_in_frontier(replace, None)
+            notes.append("dropped %s" % _names(replace))
         if self.loaded_to_frontier:
             self.frontier = self.frontier + [new]
-        self.loaded_total += total
-        return new, text, ("skipped: " + "; ".join(skipped)) if skipped else ""
+        self.loaded_total += total_chars
+        reason = "; ".join(([("skipped: " + "; ".join(skipped))] if skipped else []) + notes)
+        return new, text, reason
+
+    def want_lines(self, item, want, skipped, notes):
+        """One ``B-x:<from>-<to>`` item: validate it against the block and hand the clamped range to ``want``."""
+        label, b = block_id.format_item(item), item.block
+        err = self.readable(b)
+        if err:
+            skipped.append("%s: %s" % (label, err))
+            return
+        kids = self.store.children(b)
+        if kids:
+            skipped.append("%s: %s is a stub of %d blocks (%s); a line range applies to one block, so use LOD %s for the "
+                           "blocks, then LOD <block>:<from>-<to> for a part of one"
+                           % (label, _name(b), len(kids), _names(kids[:6]) + (", ..." if len(kids) > 6 else ""), _name(b)))
+            return
+        if b in self.frontier:
+            skipped.append("%s: already in the current context" % _name(b))
+            return
+        total = len(self.store.lines(b))
+        if item.start > total:
+            skipped.append("%s: %s has only %d lines" % (label, _name(b), total))
+            return
+        last = total if item.end is None else min(item.end, total)
+        if item.end is not None and item.end > total:
+            notes.append("%s: %s has only %d lines, loading %d-%d" % (label, _name(b), total, item.start, last))
+        want(b, item.start, last)
+
+    def too_large(self, segments, parts, total_chars):
+        """Rejection text of a LOD that would lift the fill above the cleanup line: sizes, line counts, ways out."""
+        room = max(0, self.room_chars - self.loaded_total)
+        sizes = ", ".join("%s%s %d characters, %d lines" % (_name(b), "" if whole else ":%d-%d" % (f, l), len(p),
+                                                         l - f + 1) for (b, f, l, _, whole), p in zip(segments, parts))
+        big = max(range(len(parts)), key=lambda i: len(parts[i]))
+        b, f, l, total, _ = segments[big]
+        lines, fit, used = self.store.lines(b), 0, 0
+        for line in lines[f - 1:l]:
+            used += len(line) + 1
+            if used > max(0, room - 40):
+                break
+            fit += 1
+        head = ("%s (%d characters) does not fit" % (sizes, total_chars)) if len(parts) == 1 \
+            else ("%d items, %d characters (%s), do not fit" % (len(parts), total_chars, sizes))
+        out = ("%s into the room left before the cleanup line (%d characters%s); fold other blocks first, load fewer blocks"
+               % (head, room, "" if not self.loaded_total else ", %d already loaded in this call" % self.loaded_total))
+        if l - f + 1 > 1:
+            out += (", or load a part of %s (LOD %s:<from>-<to>, %d lines%s)"
+                    % (_name(b), _name(b), total, "; about %d lines fit" % fit if fit else ""))
+        return out
+
+
+def _union(ranges):
+    """Sorted, merged ``(first, last)`` ranges (touching ranges are merged)."""
+    out = []
+    for f, l in sorted(ranges):
+        if out and f <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], l))
+        else:
+            out.append((f, l))
+    return out
+
+
+def _subtract(ranges, taken):
+    """``ranges`` (sorted, merged) without the lines in ``taken`` (any ``(first, last)`` list)."""
+    out = []
+    for f, l in ranges:
+        pos = f
+        for tf, tl in _union(taken):
+            if tl < pos or tf > l:
+                continue
+            if tf > pos:
+                out.append((pos, tf - 1))
+            pos = max(pos, tl + 1)
+        if pos <= l:
+            out.append((pos, l))
+    return out
 
 
 def _parsed(op):
     """JSON-able form of a parsed op (IDs as ``B-x`` text); the free text stays only in ``ops.raw``."""
     d = {"code": op.code}
-    for key in ("ids", "r", "c"):
+    for key in ("ids", "r", "c"):  # r also for LOD replace=
         if hasattr(op, key):
             d[key] = [block_id.format_item(i) for i in getattr(op, key)]
     if getattr(op, "u", None) is not None:
@@ -338,7 +483,7 @@ def _parsed(op):
 
 
 def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=(), is_real_user=None,
-              summariser=None, max_ids=DEFAULT_LIMITS.max_ids, max_load_chars=DEFAULT_MAX_LOAD_CHARS,
+              summariser=None, max_ids=DEFAULT_LIMITS.max_ids,
               room_chars=None, loaded_to_frontier=True):
     """Apply parsed ops (output of ``ops_parser.parse_ops``, :class:`LineError` entries included) in order, in one
     transaction; returns one :class:`OpResult` per entry. Every entry is logged in ``ops``.
@@ -346,8 +491,8 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
     ``protected``: block numbers that must not be folded, summarized or dropped. ``is_real_user``: callable
     ``block number -> bool`` (or a set) telling real user messages from injected ones. ``summariser``:
     ``f(context_texts, replace_texts, focus) -> str``. ``max_ids``: limit on blocks after range resolution.
-    ``max_load_chars`` / ``room_chars``: LOD limit per call and room left before the cleanup line (None = no limit);
-    sizes are rendered characters. ``loaded_to_frontier``: a LOD result block is appended to the frontier (default); with
+    ``room_chars``: room left before the cleanup line, the only LOD limit (None = no limit; ticket 1020 removed the per-call
+    limit); sizes are rendered characters. ``loaded_to_frontier``: a LOD result block is appended to the frontier (default); with
     False it is only recorded (file, ``loaded_from`` edges, ``OpResult.content``) and the caller delivers the text itself
     (ticket 1015: the ``context_ops`` tool result row carries the content and is the leaf). An exception (storage problem)
     rolls the whole call back.
@@ -361,7 +506,7 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
     presums = {}
     if summariser is not None:  # summariser calls run before the transaction: no write lock while the LLM works
         start = _Call(store, None, session, store.frontier(session), protected, is_real_user, summariser, max_ids,
-                      max_load_chars, room_chars, pool)
+                      room_chars, pool)
         for op in ops:
             if isinstance(op, SumOp):
                 pre = start.presummarize(op)
@@ -369,7 +514,7 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
                     presums[id(op)] = pre
     with store.transaction(numbers) as tx:
         call = _Call(store, tx, session, store.frontier(session), protected, is_real_user, summariser, max_ids,
-                     max_load_chars, room_chars, pool, presums, loaded_to_frontier)
+                     room_chars, pool, presums, loaded_to_frontier)
         fill = store._fill(call.frontier)
         for op in ops:
             op_id = tx.next_op_id()

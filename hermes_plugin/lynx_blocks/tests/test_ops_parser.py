@@ -5,7 +5,7 @@ import random
 import pytest
 
 import block_id
-from block_id import IdRange, encode
+from block_id import IdRange, LineRange, encode
 from ops_parser import (DropOp, FoldOp, LineError, LoadOp, OpsLimits, SumOp, format_errors, parse_ops)
 
 A, B, C, D = encode(1), encode(2), encode(3), encode(10)
@@ -44,6 +44,36 @@ def test_lod_single_list_range():
     assert one("LOD %s" % A) == LoadOp(1, "LOD " + A, [1])
     assert one("LOD %s,%s" % (A, C)).ids == [1, 3]
     assert one("LOD %s..%s,%s" % (B, C, D)).ids == [IdRange(2, 3), 10]
+
+
+def test_lod_line_ranges_and_replace():
+    r = one("LOD %s:1-200" % A)
+    assert r.ids == [LineRange(1, 1, 200)] and r.r == [] and block_id.format_item(r.ids[0]) == A + ":1-200"
+    assert one("LOD %s:300-" % A).ids == [LineRange(1, 300, None)]
+    assert block_id.format_item(LineRange(1, 300, None)) == A + ":300-"
+    assert one("LOD %s:1-5, %s ,%s..%s,%s:7-9" % (A, B, C, D, C)).ids == [LineRange(1, 1, 5), 2, IdRange(3, 10), LineRange(3, 7, 9)]
+    r = one("LOD %s:300-400 replace=%s" % (A, B))
+    assert r.ids == [LineRange(1, 300, 400)] and r.r == [2] and one("lod %s r=%s,%s" % (A, B, C)).r == [2, 3]
+    assert one("LOD %s replace=%s..%s" % (A, B, C)).r == [IdRange(2, 3)]
+
+
+@pytest.mark.parametrize("line,fragment", [
+    ("LOD B-1Y:0-5", "numbered from 1"),
+    ("LOD B-1Y:5-3", "ends before it starts"),
+    ("LOD B-1Y:x-3", "bad line range"),
+    ("LOD B-1Y:7", "bad line range"),
+    ("LOD B-1Y:", "bad line range"),
+    ("LOD B-1Y:-5", "bad line range"),
+    ("LOD B-7K3X:1-5", "invalid ID"),
+    ("FLD B-1Y:1-5 stub", "only allowed in LOD"),
+    ("DRP B-1Y:1-5", "only allowed in LOD"),
+    ("SUM r=B-1Y:1-5", "only allowed in LOD"),
+    ("LOD B-1Y replace=B-2W:1-5", "only allowed in LOD"),
+    ("LOD B-1Y replace=", "needs block IDs"),
+    ("LOD B-1Y r=B-2W r=B-2W", "duplicate field r="),
+])
+def test_lod_line_range_errors(line, fragment):
+    err(line, fragment)
 
 
 def test_drp_plain_and_with_user():

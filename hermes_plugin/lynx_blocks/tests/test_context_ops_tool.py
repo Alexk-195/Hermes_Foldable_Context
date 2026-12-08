@@ -63,8 +63,8 @@ def big(session, n=8):
 def test_schema_is_short_and_names_the_codes():
     desc = TOOL_SCHEMA["description"]
     assert TOOL_SCHEMA["name"] == "context_ops" and TOOL_SCHEMA["parameters"]["required"] == ["ops"]
-    assert len(desc) < 1200
-    for word in ("FLD", "LOD", "DRP", "SUM", "..", "u=", "optional", "Protection"):
+    assert len(desc) < 1350
+    for word in ("B-x:<from>-<to>", "replace=", "cleanup line", "FLD", "LOD", "DRP", "SUM", "..", "u=", "optional", "Protection"):
         assert word in desc
 
 
@@ -246,20 +246,57 @@ def test_sum_with_fake_summariser_and_stub_and_rejections(store):
     assert "not shorter" in s.ops("SUM r=%s..%s x" % (a3, t3), summariser=lambda c, r, f: "x" * 5000)
 
 
-def test_load_limits_and_room(store):
-    s = Session(store, max_load_chars=100)
+def test_load_room_before_the_cleanup_line_is_the_only_limit(store):
+    s = Session(store)
+    assert not hasattr(s.cfg, "max_load_chars")
     pairs = big(s)
     a, t = s.names(pairs[0])
     s.ops("FLD %s..%s work" % (a, t))
     node = [r for r in store.render(S) if r.kind == "fold"][0]
-    out = s.ops("LOD %s" % block_id.encode(node.block_id))
-    assert "too large to load" in out and "limit 100" in out
-    s.cfg.max_load_chars = 20000
-    # the room before the cleanup line: a tiny window leaves no room
-    out = s.ops("LOD %s" % block_id.encode(node.block_id), context_length=100)
-    assert "room left" in out
+    out = s.ops("LOD %s" % block_id.encode(node.block_id), context_length=100)  # a tiny window leaves no room
+    assert "line 1 LOD rejected" in out and "room left before the cleanup line" in out and "fold other blocks first" in out
     out = s.ops("LOD %s" % block_id.encode(node.block_id), context_length=1_000_000)
     assert "line 1 LOD applied" in out and "% of the 1000000-token window" in out
+
+
+def test_op_294_case_through_the_tool_and_partial_lod_with_repeat(store):
+    """A fold of a small and a 25 802 character tool result loads when it fits; a big block loads in parts, and lines
+    that an earlier LOD result still carries in the context are not loaded again (the carrier is the tool result row)."""
+    s = Session(store)
+    c = s.conv
+    c.user("task")
+    small = c.call(result="s" * 91)
+    bigtext = "\n".join("x" * (40 if n < 192 else 39) for n in range(640))
+    bigpair = c.call(result=bigtext)
+    for i in range(4):
+        c.user("followup %d" % i)
+        c.assistant("reply %d" % i)
+    c.user("current")
+    first, last = s.names([small[0], bigpair[1]])
+    s.ops("FLD %s..%s early work" % (first, last))
+    node = block_id.encode([r for r in store.render(S) if r.kind == "fold"][0].block_id)
+    out = s.ops("LOD %s" % node, context_length=20_000)  # cleanup line 52 000 characters
+    assert "line 1 LOD applied" in out
+    assert len(out) > 26000
+    call_row, result_row = s.conv.rows[-2], s.conv.rows[-1]
+    big_id = block_id.encode(store.children(block_id.decode(node))[-1])
+    # the whole fold is in the context now (as the tool result): the big block cannot be loaded again, not even a part
+    again = s.ops("LOD %s:1-50" % big_id)
+    assert "line 1 LOD rejected" in again and "is already in the context as" in again
+    # drop that tool result and its call, then page through the block
+    holder, = s.names([result_row])
+    call, = s.names([call_row])
+    assert "%s:1-50 is already in the context as %s" % (big_id, holder) in again
+    for _ in range(3):  # make the old pair unprotected
+        s.conv.user("more")
+        s.conv.assistant("ok")
+    s.ops("DRP %s..%s" % (call, holder))
+    part = s.ops("LOD %s:1-3" % big_id)
+    assert "line 1 LOD applied" in part and "[LOD %s:1-3 of 640]" % big_id in part
+    tail = s.ops("LOD %s:2-5" % big_id)  # 2-3 are in the context: only 4-5 are new
+    assert "loading only 4-5" in tail and "[LOD %s:4-5 of 640]" % big_id in tail and "[LOD %s:2-3" % big_id not in tail
+    paged = s.ops("LOD %s:600-610 replace=%s..%s" % (big_id, *s.names([s.conv.rows[-4], s.conv.rows[-3]])))
+    assert "line 1 LOD rejected" in paged and "protected" in paged  # the newest pairs cannot be replaced yet
 
 
 def test_bad_arguments_and_empty(store):

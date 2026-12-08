@@ -260,3 +260,23 @@ def test_old_usage_table_gets_the_1017_columns(lynx_blocks_db):
     s.log_usage("S", 2, 7, 0, 0, 10, window_tokens=1000, op_id=3, source="sum")
     assert s.last_usage("S")["prompt_tokens"] == 5 and s.last_usage("S")["source"] == "main"  # old row, default source
     assert s.last_window("S") == 1000
+
+
+def test_line_range_is_stored_on_the_edge_and_an_older_database_gets_the_columns(tmp_path):
+    """Ticket 1020: ``loaded_from`` edges carry the line range (append-only columns); an edges table from before gets them."""
+    db = tmp_path / "old.db"
+    old = sqlite3.connect(str(db))
+    old.execute("CREATE TABLE edges (id INTEGER PRIMARY KEY AUTOINCREMENT, from_block INTEGER NOT NULL, to_block INTEGER NOT NULL, "
+                "kind TEXT NOT NULL, position INTEGER NOT NULL, op_id INTEGER)")
+    old.close()
+    s = Store(db)
+    assert {"line_from", "line_to", "line_total"} <= {r["name"] for r in s.conn.execute("PRAGMA table_info(edges)")}
+    leaf = s.register_leaf("S", "tool", "\n".join("l%d" % n for n in range(1, 11)), "t1")
+    s.register_leaf("S", "user", "x", "u1")
+    tree_ops.apply_ops(s, "S", parse_ops("FLD %s stub" % block_id.encode(leaf)))
+    res, = tree_ops.apply_ops(s, "S", parse_ops("LOD %s:2-4" % block_id.encode(leaf)))
+    assert s.loaded_edges(leaf) == [(res.new_block, 2, 4, 10)] and s.line_ranges(res.new_block) == [(leaf, 2, 4, 10)]
+    assert s.render_lines(leaf, 9, 10) == "[LOD %s:9-10 of 10] l9\nl10" % block_id.encode(leaf)
+    assert tree_store.split_lines("a\nb\n") == ["a", "b"] and tree_store.split_lines("") == [""]
+    with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+        s.conn.execute("UPDATE edges SET line_from = 1")

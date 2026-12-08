@@ -53,7 +53,7 @@ FIRST_LINE_CHARS = 100  # maximum candidate-snippet width in a notice
 
 SYNTAX_REMINDER = (
     "context_ops syntax, one op per line: FLD <ids> <stub you write> | SUM r=<ids> [focus] (a summary replaces the blocks) "
-    "| LOD <ids> | DRP <ids>; DRP is a normal way to remove what is no longer needed; u=<real user ID> is optional. "
+    "| LOD <ids> (part: B-x:<from>-<to>) | DRP <ids>; DRP is a normal way to remove what is no longer needed; u=<real user ID> is optional. "
     "With u=, the block cannot be loaded or searched. FLD keeps a stub; DRP does not. <ids> are B-a, B-a,B-b or "
     "B-a..B-d. Do not write block IDs at the start of your replies.")
 

@@ -220,7 +220,8 @@ class Report:
             chunk = ids[i:i + 500]
             for r in self.c.execute("SELECT from_block, to_block FROM edges WHERE kind='loaded_from' AND from_block IN (%s) "
                                     "ORDER BY from_block, position" % ",".join("?" * len(chunk)), chunk):
-                loaded.setdefault(r[0], []).append(r[1])
+                if r[1] not in loaded.setdefault(r[0], []):  # a partial LOD may point at one block twice (1020)
+                    loaded[r[0]].append(r[1])
         state = {}
         for r in self.c.execute("SELECT b.block_id, b.state FROM block_state b WHERE b.id IN "
                                 "(SELECT MAX(id) FROM block_state GROUP BY block_id) AND b.block_id IN "

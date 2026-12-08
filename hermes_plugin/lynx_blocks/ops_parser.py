@@ -9,7 +9,8 @@ Grammar, one op per line (``<ids>`` = block IDs, lists and ranges as in :func:`b
 an :class:`block_id.IdRange`, resolved against the context by ticket 1014)::
 
     FLD <ids> <stub>                  fold; stub is required free text
-    LOD <ids>                         load; nothing may follow the IDs
+    LOD <ids> [r=<ids>]               load; <ids> may also hold line ranges B-x:<from>-<to> / B-x:<from>-;
+                                      optional r= (alias replace=) drops the old copies in the same op (ticket 1020)
     DRP <ids> [u=<id>]                drop any unprotected block; optional u identifies the real user who requested it
     SUM [c=<ids>] r=<ids> [<focus>]   summarize; r required, c optional, focus optional free text
 
@@ -36,9 +37,10 @@ CODES = ("FLD", "LOD", "DRP", "SUM")
 ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SUMMARIZE": "SUM"}
 _FIELD_NAMES = {"c": "c", "context": "c", "r": "r", "replace": "r", "u": "u", "user": "u"}
 _FIELD_RE = re.compile(r"([A-Za-z]+)\s*=\s*")
+_OWN_FIELDS = {"DRP": {"u"}, "LOD": {"r"}}  # fields (after the IDs) per op; SUM is parsed separately
 _USAGE = {
     "FLD": "FLD <ids> <stub>",
-    "LOD": "LOD <ids>",
+    "LOD": "LOD <ids> [replace=<ids>]",
     "DRP": "DRP <ids> [u=<id>]",
     "SUM": "SUM [c=<ids>] r=<ids> [focus]",
 }
@@ -70,11 +72,12 @@ class FoldOp:
 
 @dataclass
 class LoadOp:
-    """``LOD <ids>``."""
+    """``LOD <ids> [r=<ids>]``: ``ids`` items (``int``, ``IdRange`` or ``LineRange``), ``r`` the blocks dropped by the op."""
 
     line_no: int
     raw: str
     ids: List[int]
+    r: List[int] = field(default_factory=list)
     code: str = field(default="LOD", init=False)
 
 
@@ -142,12 +145,12 @@ def _take_ids(s):
     return expr, s[pos:].strip()
 
 
-def _ids(expr, what, limits):
+def _ids(expr, what, limits, allow_lines=False):
     """Parse an ID expression with block_id.parse_id_list; raise _Reject with a compact message."""
     if not expr:
         raise _Reject("%s needs block IDs" % what)
     try:
-        return block_id.parse_id_items(expr, max_items=limits.max_ids)
+        return block_id.parse_id_items(expr, max_items=limits.max_ids, allow_lines=allow_lines)
     except block_id.BlockIdListError as exc:
         parts = []
         for item, reason in exc.errors:
@@ -155,7 +158,8 @@ def _ids(expr, what, limits):
                 parts.append("%s %s%s" % (what, item + ": " if item else "", reason))
             else:
                 parts.append("invalid ID %s (%s)" % (item or "''", _shorten(reason)))
-        raise _Reject("; ".join(parts) + " - expected B-<id>, lists with ',' and ranges B-a..B-d") from None
+        raise _Reject("; ".join(parts) + " - expected B-<id>, lists with ',' and ranges B-a..B-d"
+                      + (", line ranges B-x:<from>-<to> or B-x:<from>-" if allow_lines else "")) from None
 
 
 def _shorten(reason):
@@ -219,11 +223,11 @@ def _parse_line(line_no, raw, line, limits):
     fm = _FIELD_RE.match(expr)
     if fm:
         key = _FIELD_NAMES.get(fm.group(1).lower())
-        if key and key not in ({"u"} if op == "DRP" else set()):
+        if key and key not in _OWN_FIELDS.get(op, set()):
             raise _Reject("%s does not take %s= (usage: %s)" % (op, key, usage))
         raise _Reject("%s needs block IDs first (usage: %s)" % (op, usage))
-    ids = _ids(expr, op, limits)
-    allowed = {"u"} if op == "DRP" else set()
+    ids = _ids(expr, op, limits, allow_lines=(op == "LOD"))
+    allowed = _OWN_FIELDS.get(op, set())
     fields, rest = _take_fields(rest, op, allowed, limits)
     if op == "FLD":
         if not rest:
@@ -233,7 +237,7 @@ def _parse_line(line_no, raw, line, limits):
     if rest:
         raise _Reject("unexpected text '%s' after the IDs (usage: %s)" % (_clip(rest, 30), usage))
     if op == "LOD":
-        return LoadOp(line_no, raw, ids=ids)
+        return LoadOp(line_no, raw, ids=ids, r=fields.get("r", []))
     u = fields.get("u")
     if u is not None and (len(u) != 1 or not isinstance(u[0], int)):
         raise _Reject("u= takes exactly one block ID")
@@ -264,8 +268,10 @@ def parse_ops(text, limits=DEFAULT_LIMITS):
     * blanks after ``,`` and around ``..`` inside an ID expression are allowed, blanks inside one ID are not;
     * IDs are written as in block_id (``B-`` prefix required); duplicates collapse, order of writing kept; a range is kept as endpoints (``IdRange``),
       never expanded, and ``end`` may be smaller than ``start`` (resolution is up to 1014);
+    * ``LOD`` alone also takes line ranges ``B-x:<from>-<to>`` and ``B-x:<from>-`` (1-based, inclusive; kept as
+      :class:`block_id.LineRange`, checked against the block's line count by 1020) and the optional ``r=``/``replace=``;
     * ``FLD`` needs at least one ID and a non-empty stub; ``SUM`` needs ``r=``, the focus may be empty;
-      ``LOD`` and ``DRP`` allow no text after the IDs; ``DRP`` accepts a list or range, ``u=`` is one ID;
+      ``LOD`` and ``DRP`` allow no free text after the IDs; ``DRP`` accepts a list or range, ``u=`` is one ID;
     * a field that the op does not take, a duplicate field or an unknown one-letter field is an error; the
       fields come directly after the code (SUM) or after the IDs (DRP) and are not recognised later in text;
     * ``c=`` and ``r=`` of one SUM must not name the same single ID (overlap through ranges is checked by 1014);
