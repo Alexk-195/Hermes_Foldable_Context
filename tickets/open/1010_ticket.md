@@ -167,7 +167,7 @@ compression:
   model_thresholds: {}
 ```
 
-Hard-off variant for A/B runs: `compression.enabled: false` (an overflow then fails the turn, no reset).
+Hard-off variant for debugging: `compression.enabled: false` (an overflow then fails the turn, no reset).
 `compression.threshold` and the other tuning keys do not reach a plugin engine. Do not subclass the built-in
 `ContextCompressor`: it is not on the published plugin API (`hermes_cli/data/plugin_api.json`, F-5B7AA).
 
@@ -181,9 +181,8 @@ result is not stored durably for plugins.
 ## Measurement
 
 Log per API call: `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size, number of folded
-blocks, and the position of the first changed block (predicted cache break). Compare on the same task:
-plain Hermes, `lynx_blocks` with FOLD/REPL only, `lynx_blocks` with SUMMARIZE. Metrics: total
-cost including cache writes, tokens, task success.
+blocks, and the position of the first changed block (predicted cache break). No A/B comparison: the log is
+for observing and debugging the plugin's own behaviour (fill level over time, cache hits and misses per op).
 
 ## Sub-tickets
 
@@ -193,7 +192,7 @@ cost including cache writes, tokens, task success.
   `select_context`, replay-data handling
 - 1014: Engine lifecycle: `compress()` with emergency ladder, preflight commit, session binding, clone
 - 1015: Fill-level notices (`pre_llm_call`, tool-result tail), the cleanup trigger, and the SUMMARIZE call via `ctx.llm`
-- 1016: Measurement log and A/B runs; Hermes E2E tests (plan in `1002_ticket_result.md`, section 7)
+- 1016: Measurement log; Hermes E2E tests (plan in `1002_ticket_result.md`, section 7)
 
 ## Acceptance Criteria
 - [ ] Plugin loads in Hermes with `context.engine: lynx_blocks`; IDs are rendered from the first request
@@ -203,7 +202,7 @@ cost including cache writes, tokens, task success.
       `dropped`; no code path deletes rows (test)
 - [ ] Durable commit and request-only rendering give byte-identical prompts (test)
 - [ ] Overflow and gateway hygiene go through our `compress()` and never end in `compression_exhausted` (test)
-- [ ] Cache read/write tokens are logged per call; one A/B run is documented in the result file
+- [ ] Cache read/write tokens are logged per call
 
 ## Notes
 - Run Hermes' own tests with `scripts/run_tests.sh`, not bare pytest (Hermes `AGENTS.md` L144-146).
