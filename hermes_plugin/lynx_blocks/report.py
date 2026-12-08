@@ -19,10 +19,11 @@ import time
 from pathlib import Path
 
 try:
-    from . import block_id
+    from . import block_id, tree_store
 except ImportError:  # run as a script or loaded as a top-level module
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import block_id
+    import tree_store
 
 DEFAULT_DB = "~/.local/share/lynx_blocks/lynx_blocks.db"
 INNER = ("fold", "summary")
@@ -368,7 +369,7 @@ def build(db_path, session=None, show_tree=True, leaf_width=60, list_only=False)
     out.append("")
     if list_only:
         return "\n".join(out)
-    rep = Report(conn, session, path.parent / "blocks")
+    rep = Report(conn, session, tree_store.blocks_dir_for(path))
     out.append("session %s" % session)
     out.append("")
     rep.fill_and_cache(out)

@@ -305,7 +305,7 @@ A tool call and its tool result are folded together, never split (strict provide
 |---|---|
 | Scope | unique for the whole computer: all sessions, all Hermes profiles, every `HERMES_HOME`, every agent using the plugin |
 | Source | the `INTEGER PRIMARY KEY AUTOINCREMENT` row number of the `blocks` table in one machine-wide SQLite database; AUTOINCREMENT never reuses a number, even after rows were added in a failed transaction |
-| Location | database: default `~/.local/share/lynx_blocks/lynx_blocks.db`, overridable with `LYNX_BLOCKS_DB`; block files: `blocks/` next to the database; deliberately not under `HERMES_HOME`, so the live and the dev Hermes share one ID space |
+| Location | database: default `~/.local/share/lynx_blocks/lynx_blocks.db`, overridable with `LYNX_BLOCKS_DB`; block files: `<db stem>.blocks/` next to the database (ticket 1033; first versions used a shared `blocks/`); deliberately not under `HERMES_HOME`, so the live and the dev Hermes share one ID space |
 | Format | `B-` + Crockford Base32 of the row number as shortest big-endian bytes + one Luhn mod 32 check character, exactly like lynx_index `Uid` (1012) |
 | Length | payload = ceil(bits/5) characters (measured in 1012): up to 31 blocks 1, up to 1 023 2, up to 32 767 3, up to about 1 million 4, up to about 33.5 million 5; plus 1 check character and `B-` |
 | Concurrency | allocation happens inside the writing transaction; SQLite serialises writers across processes (WAL + `busy_timeout`), so parallel engines and processes never get the same number |
@@ -315,7 +315,7 @@ A tool call and its tool result are folded together, never split (strict provide
 
 | Item | Definition |
 |---|---|
-| One file per block | `blocks/<block ID>.md`, e.g. `~/.local/share/lynx_blocks/blocks/B-7K3Q.md`; every node kind (leaf, fold stub, summary, LOD result) |
+| One file per block | `<db stem>.blocks/<block ID>.md`, e.g. `~/.local/share/lynx_blocks/lynx_blocks.blocks/B-7K3Q.md` (ticket 1033); every node kind (leaf, fold stub, summary, LOD result) |
 | Format | plain UTF-8 Markdown, so the folder can later be indexed by lynx_index like any other source |
 | No header | the file holds only the block's content; all metadata (kind, session, role, `message_uid`, creating op, sources) is in the database, so nothing is stored twice |
 | Immutable | written once (temp file + `fsync` + rename), then read-only (`chmod 444`); a fold or summary never edits a file, it creates a new block |

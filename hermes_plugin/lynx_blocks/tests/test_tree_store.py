@@ -1,5 +1,5 @@
 # @file_purpose Tests of tree_store: schema, WAL, block files, append-only guarantees, no content in the database, parallel threads and processes, broken blocks
-# @keywords test_tree_store pytest Store register_leaves find_broken reserve mark_unused append-only trigger WAL busy_timeout parallel processes unique block ID read-only file no content in database
+# @keywords test_tree_store pytest Store register_leaves find_broken reserve mark_unused append-only trigger WAL busy_timeout parallel processes unique block ID read-only file no content in database blocks_dir_for migration legacy blocks folder per database
 import os
 import re
 import sqlite3
@@ -27,7 +27,7 @@ def make_store(lynx_blocks_db):
 
 def test_open_uses_env_path_and_wal(lynx_blocks_db):
     s = Store()
-    assert s.db_path == lynx_blocks_db and s.blocks_dir == lynx_blocks_db.parent / "blocks"
+    assert s.db_path == lynx_blocks_db and s.blocks_dir == lynx_blocks_db.parent / "lynx_blocks.blocks"
     assert s.blocks_dir.is_dir()
     assert s.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert s.conn.execute("PRAGMA busy_timeout").fetchone()[0] == tree_store.BUSY_TIMEOUT_MS
@@ -280,3 +280,93 @@ def test_line_range_is_stored_on_the_edge_and_an_older_database_gets_the_columns
     assert tree_store.split_lines("a\nb\n") == ["a", "b"] and tree_store.split_lines("") == [""]
     with pytest.raises(sqlite3.DatabaseError, match="append-only"):
         s.conn.execute("UPDATE edges SET line_from = 1")
+
+
+def _block_file(directory, bid):
+    return directory / ("%s.md" % block_id.encode(bid))
+
+
+def _make_legacy(tmp_path, names):
+    """Create databases with one leaf each, then move their per-database folders into one shared legacy blocks/."""
+    legacy = tmp_path / "blocks"
+    legacy.mkdir()
+    ids = {}
+    for name in names:
+        db = tmp_path / ("%s.db" % name)
+        s = Store(db)
+        ids[name] = s.register_leaf("S", "user", "content-of-%s" % name, "uid-%s" % name)
+        s.close()
+        for f in (tmp_path / ("%s.blocks" % name)).iterdir():
+            os.replace(f, legacy / f.name)
+        (tmp_path / ("%s.blocks" % name)).rmdir()
+    return ids
+
+
+def test_blocks_dir_is_per_database(tmp_path):
+    s1 = Store(tmp_path / "one.db")
+    s2 = Store(tmp_path / "two.db")
+    assert s1.blocks_dir == tmp_path / "one.blocks"
+    assert s2.blocks_dir == tmp_path / "two.blocks"
+    assert s1.blocks_dir != s2.blocks_dir
+    s1.close()
+    s2.close()
+
+
+def test_migration_copies_only_own_files_and_keeps_legacy(tmp_path):
+    # one.db owns ids 1..3, two.db owns id 1 (fresh databases collide on row numbers, which is the bug being fixed)
+    s1 = Store(tmp_path / "one.db")
+    ids1 = [s1.register_leaf("S", "user", "content-%d" % n, "uid-1-%d" % n) for n in (1, 2, 3)]
+    s1.close()
+    s2 = Store(tmp_path / "two.db")
+    ids2 = s2.register_leaf("S", "user", "content-of-two", "uid-2")
+    s2.close()
+    legacy = tmp_path / "blocks"
+    legacy.mkdir()
+    for f in (tmp_path / "one.blocks").iterdir():
+        os.replace(f, legacy / f.name)
+    (tmp_path / "one.blocks").rmdir()
+    stash = tmp_path / "stash"
+    (tmp_path / "two.blocks").rename(stash)  # two's file is NOT in the shared legacy folder
+    s2 = Store(tmp_path / "two.db")  # nothing of two's is in legacy: hash check rejects one's B-1 file
+    assert not list((tmp_path / "two.blocks").iterdir())
+    s2.close()
+    s1 = Store(tmp_path / "one.db")  # one's files match its database: copied
+    for n, bid in zip((1, 2, 3), ids1):
+        f = _block_file(tmp_path / "one.blocks", bid)
+        assert f.read_text() == "content-%d" % n
+        assert stat.S_IMODE(f.stat().st_mode) == 0o444
+    assert sorted(p.name for p in legacy.iterdir()) == sorted(p.name for p in (tmp_path / "one.blocks").iterdir())
+    s1.close()
+    # collision case: legacy holds one's ids, two's database expects its own content -> mismatched files are not copied
+    (tmp_path / "one.blocks").rename(tmp_path / "one.done")
+    for f in stash.iterdir():
+        os.replace(f, legacy / f.name)  # overwrites B-1 with content-of-two
+    assert _block_file(legacy, ids2).read_text() == "content-of-two"  # legacy untouched by the copies above
+
+
+def test_migration_second_open_does_not_copy_again(tmp_path, monkeypatch):
+    ids = _make_legacy(tmp_path, ["only"])
+    s = Store(tmp_path / "only.db")
+    s.close()
+    assert _block_file(tmp_path / "only.blocks", ids["only"]).exists()
+
+    def boom(path, data):
+        raise AssertionError("migration ran again on second open")
+
+    monkeypatch.setattr(tree_store, "_write_block_file", boom)
+    s = Store(tmp_path / "only.db")  # must not attempt any copy
+    s.close()
+
+
+def test_migration_skips_file_that_does_not_match_the_database(tmp_path, caplog):
+    ids = _make_legacy(tmp_path, ["bad"])
+    legacy = tmp_path / "blocks"
+    victim = _block_file(legacy, ids["bad"])
+    os.chmod(victim, 0o644)
+    victim.write_text("tampered content")
+    with caplog.at_level("WARNING", logger="lynx_blocks.tree_store"):
+        s = Store(tmp_path / "bad.db")
+    assert not _block_file(tmp_path / "bad.blocks", ids["bad"]).exists()
+    assert victim.read_text() == "tampered content"  # legacy folder untouched
+    assert any("not copied" in r.message for r in caplog.records)
+    s.close()

@@ -79,7 +79,7 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 
 | File key | Environment override | Default | Purpose |
 |---|---|---:|---|
-| `db` | `LYNX_BLOCKS_DB` | `~/.local/share/lynx_blocks/lynx_blocks.db` | Database path; `blocks/` is stored alongside it. |
+| `db` | `LYNX_BLOCKS_DB` | `~/.local/share/lynx_blocks/lynx_blocks.db` | Database path; block files live in `<db stem>.blocks/` next to it (e.g. `lynx_blocks.blocks/`). |
 | `cleanup_fraction` | `LYNX_BLOCKS_CLEANUP_FRACTION` | `0.65` | Cleanup-notice threshold; `0` disables notices. |
 | `emergency_fraction` | `LYNX_BLOCKS_EMERGENCY_FRACTION` | `0.90` | Emergency-folding threshold. |
 | `emergency_target` | `LYNX_BLOCKS_EMERGENCY_TARGET` | `0.50` | Target fill after emergency folding. |
@@ -115,8 +115,9 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 Abstract calls write `usage` rows with `source = 'abstract'` and purpose `lynx_blocks.abstract`.
 
 Measure the block-ID echo rate of a dev Hermes session with `scripts/echo_rate.py --since "YYYY-MM-DD HH:MM:SS"` (ticket 1023).
-Every database needs a directory of its own (`blocks/` sits next to the file, and two databases in one directory collide on
-block files), e.g. `LYNX_BLOCKS_DB=~/.local/share/lynx_blocks/run_x/lynx_blocks.db`.
+Each database stores its block files in its own `<db stem>.blocks/` directory next to the file (ticket 1033), so two
+databases in one directory no longer share block files. On first open after the upgrade, files of this database's blocks
+are copied (never moved) from a legacy shared `blocks/` folder if it exists.
 
 `LYNX_BLOCKS_DB` only selects the database path; it does not relocate the config file. The same keys and defaults are
 shown in `hermes_plugin/lynx_blocks/config.example.yaml`.

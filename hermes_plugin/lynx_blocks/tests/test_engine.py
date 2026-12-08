@@ -81,7 +81,7 @@ def test_engine_surface_and_session_binding(lynx_blocks_db):
     assert eng.should_compress() is False and eng.emit_automatic_compaction_status is False
     assert json.loads(eng.handle_tool_call("nope", {}))["error"]
     assert not hasattr(eng.store(), "session_state")  # nothing was rebuilt or opened on binding
-    assert not (lynx_blocks_db.parent / "blocks").exists() or list((lynx_blocks_db.parent / "blocks").iterdir()) == []
+    assert not (lynx_blocks_db.parent / "lynx_blocks.blocks").exists() or list((lynx_blocks_db.parent / "lynx_blocks.blocks").iterdir()) == []
 
 
 def test_select_context_through_the_host_call_site(lynx_blocks_db):

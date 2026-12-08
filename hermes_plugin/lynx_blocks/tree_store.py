@@ -5,7 +5,7 @@
 Pure Python, no Hermes imports. Files and database together are the only truth; a :class:`Store` keeps no context
 state, only caches of immutable data (file content, rendered text of a block).
 
-* Block content lives in ``blocks/<B-ID>.md`` next to the database: content only, written once (temp file,
+* Block content lives in ``<db stem>.blocks/<B-ID>.md`` next to the database (ticket 1033; was the shared ``blocks/``): content only, written once (temp file,
   ``fsync``, rename), read only (mode 444). The database holds IDs, metadata, references and logs, never content.
 * The database is append-only: a trigger on every table aborts ``UPDATE`` and ``DELETE``; the code contains
   neither statement. Current state is the newest row (``block_state``) or the newest snapshot (``frontier``).
@@ -192,6 +192,12 @@ def db_path_from_env():
     return Path(load_settings()["db"])
 
 
+def blocks_dir_for(db_path):
+    """Block files directory for a database: ``<db stem>.blocks/`` next to the database file (ticket 1033)."""
+    db_path = Path(db_path).expanduser()
+    return db_path.parent / (db_path.stem + ".blocks")
+
+
 def split_lines(text):
     """Lines of a block text, numbered from 1 by the position in the list: split at ``\\n``; one trailing newline does
     not add an empty last line."""
@@ -275,7 +281,9 @@ class Store:
 
     def __init__(self, db_path=None):
         self.db_path = Path(db_path).expanduser() if db_path else db_path_from_env()
-        self.blocks_dir = self.db_path.parent / "blocks"
+        self.blocks_dir = blocks_dir_for(self.db_path)
+        legacy_dir = self.db_path.parent / "blocks"
+        migrate = not self.blocks_dir.exists() and legacy_dir.is_dir()
         self.blocks_dir.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.db_path), timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
@@ -285,6 +293,8 @@ class Store:
         self._content = {}  # block id -> content (files are immutable)
         self._rendered = {}  # (block id, label) -> text (edges are immutable)
         self._init_schema()
+        if migrate:
+            self._migrate_block_files(legacy_dir)
 
     def _init_schema(self):
         with self.transaction():  # executescript would commit, so the statements are run one by one
@@ -306,6 +316,39 @@ class Store:
             for name, decl in NOTICE_COLUMNS:
                 if name not in have:
                     self.conn.execute("ALTER TABLE notices ADD COLUMN %s %s" % (name, decl))
+
+    def _migrate_block_files(self, legacy_dir):
+        """Copy this database's block files from the shared legacy ``blocks/`` folder into the per-database
+        ``<db stem>.blocks/`` directory (ticket 1033). Copies, never moves or deletes; the legacy folder may be
+        shared with other databases. Files whose content does not match the ``block_files`` row are logged and
+        skipped. Runs only when the new directory did not exist at open time, so a second open copies nothing."""
+        rows = self.conn.execute(
+            "SELECT b.id AS id, f.size AS size, f.content_hash AS content_hash FROM blocks b "
+            "JOIN block_files f ON f.block_id = b.id").fetchall()
+        copied = skipped = 0
+        for row in rows:
+            name = "%s.md" % block_id.encode(row["id"])
+            src = legacy_dir / name
+            dst = self.blocks_dir / name
+            if dst.exists():
+                continue
+            try:
+                data = src.read_bytes()
+            except OSError:
+                log.warning("legacy block file %s is unreadable, not copied", src)
+                skipped += 1
+                continue
+            digest = hashlib.sha256(data).hexdigest()
+            if digest != row["content_hash"] or len(data.decode("utf-8", "replace")) != row["size"]:
+                log.warning("legacy block file %s does not match the database (size/hash), not copied", src)
+                skipped += 1
+                continue
+            try:
+                _write_block_file(dst, data)
+                copied += 1
+            except FileExistsError:
+                pass
+        log.info("migrated %d block files from %s to %s (%d skipped)", copied, legacy_dir, self.blocks_dir, skipped)
 
     def close(self):
         self.conn.close()

@@ -1,6 +1,6 @@
 # Copy to ~/.local/share/lynx_blocks/config.yaml; LYNX_BLOCKS_CONFIG can select another path.
 # Environment variables override these values. LYNX_BLOCKS_DB overrides only the database path.
-db: ~/.local/share/lynx_blocks/lynx_blocks.db # database; blocks/ is stored alongside it
+db: ~/.local/share/lynx_blocks/lynx_blocks.db # database; block files live in <db stem>.blocks/ next to it (ticket 1033)
 cleanup_fraction: 0.65 # cleanup notice threshold (0 disables notices)
 emergency_fraction: 0.90 # emergency folding threshold
 emergency_target: 0.50 # target fill after emergency folding
