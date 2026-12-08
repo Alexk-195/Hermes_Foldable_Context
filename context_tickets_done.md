@@ -41,6 +41,8 @@ file:./tickets/done/1023_ticket.md:# Ticket 1023: Block ID rendering that the mo
 file:./tickets/done/1023_ticket_result.md:# Ticket 1023 Result
 file:./tickets/done/1024_ticket.md:# Ticket 1024: Emergency folds as summaries; headlines for leaves; LOD instead of re-reading
 file:./tickets/done/1024_ticket_result.md:# Ticket 1024 Result
+file:./tickets/done/1025_ticket.md:# Ticket 1025: LLM abstracts for large leaves as abstract_of blocks
+file:./tickets/done/1025_ticket_result.md:# Ticket 1025 Result
 file:./tickets/done/1026_ticket.md:# Ticket 1026: DRP always allowed, u= optional
 file:./tickets/done/1026_ticket_result.md:# Ticket 1026 Result
 

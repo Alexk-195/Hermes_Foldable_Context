@@ -27,6 +27,8 @@ Hermes first, then the dev Hermes is switched to this model and provider.
 - Dev config `/home/mint/.hermes_dev/config.yaml` today: `model.default: openai/gpt-6-luna`,
   `model.provider: openrouter`, no `provider_routing`, no `service_tier`.
 
+Expected cost with flex (user): **0.075 $ per million tokens**; checked in 1042.
+
 ## Open points to verify (not assumed)
 
 - Exact OpenRouter model slug of "Inkling 2 Small" and the endpoint id of Prime Intellect

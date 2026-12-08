@@ -17,8 +17,13 @@ Sub-ticket of 1040, after 1041.
   with a tool call and one `context_ops` call.
 - Check with the OpenRouter activity / generation endpoint that the requests were served by Prime
   Intellect with tier flex.
+- Expected price (user): **0.075 $ per million tokens** with flex. Compare it with the price the
+  OpenRouter API lists for the Prime Intellect endpoint and with the cost OpenRouter reports for the smoke
+  test requests (`/api/v1/generation?id=...`). State in the result whether 0.075 $/MT applies to input,
+  output or both, and report any difference to the user before longer runs.
 
 ## Acceptance Criteria
 - [ ] Dev Hermes runs on Inkling 2 Small via Prime Intellect with flex, verified on the provider side
 - [ ] Tool calls and `context_ops` work with this model
+- [ ] Billed price checked against the expected 0.075 $/MT
 - [ ] Config backup exists, change documented in the result

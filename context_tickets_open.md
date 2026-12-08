@@ -6,6 +6,14 @@ file:./tickets/open/1000_ticket_result.md:# Ticket 1000 Result
 file:./tickets/open/1000_ticket_review.md:# Review of ticket 1000 (idea) and 1010 (implementation plan)
 file:./tickets/open/1010_ticket.md:# Ticket 1010: Hermes Agent plugin `lynx_blocks`: block-based context editing with `context_ops`
 file:./tickets/open/1010_ticket_result.md:# Ticket 1010 Result
-file:./tickets/open/1025_ticket.md:# Ticket 1025: LLM abstracts for large leaves as abstract_of blocks
-file:./tickets/open/1025_ticket_result.md:# Ticket 1025 Result
+file:./tickets/open/1030_ticket.md:# Ticket 1030: Small follow-ups after 1011-1026, done by the dev Hermes itself
+file:./tickets/open/1030_ticket_result.md:# Ticket 1030 Result
+file:./tickets/open/1031_ticket.md:# Ticket 1031: Regression test for echoed IDs after a non-text part (review finding 1)
+file:./tickets/open/1031_ticket_result.md:# Ticket 1031 Result
+file:./tickets/open/1032_ticket.md:# Ticket 1032: Report the size loaded by a LOD op
+file:./tickets/open/1032_ticket_result.md:# Ticket 1032 Result
+file:./tickets/open/1033_ticket.md:# Ticket 1033: Block files directory per database (`<db stem>.blocks/`)
+file:./tickets/open/1033_ticket_result.md:# Ticket 1033 Result
+file:./tickets/open/1034_ticket.md:# Ticket 1034: Script to watch the ops of a session live
+file:./tickets/open/1034_ticket_result.md:# Ticket 1034 Result
 
