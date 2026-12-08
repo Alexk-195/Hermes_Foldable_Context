@@ -3,9 +3,17 @@
 """Hermes context engine of the lynx_blocks plugin (ticket 1015; parent 1010).
 
 Implements select_context (register rows as leaf blocks, render the frontier), the ``context_ops`` tool with the
-protection rules, ``update_from_response`` (usage rows), session binding and ``clone_for_agent``. Durable commit,
-``compress()`` and the cleanup notices are tickets 1016 and 1017: ``should_compress`` stays False and
-``compress`` returns the messages unchanged.
+protection rules, ``update_from_response`` (usage rows), session binding and ``clone_for_agent`` (ticket 1015), and
+the compaction paths of ticket 1016: ``should_compress`` / ``should_compress_info`` (fold-aware size, True only above
+the emergency line), ``should_compress_preflight`` (stored rows differ from the frontier) and ``compress()`` (durable
+commit, emergency ladder; see :mod:`compaction`), ``update_model``, ``has_content_to_compress``. The cleanup notices
+are ticket 1017.
+
+How the engine learns that Hermes accepted a commit: after ``_commit_compaction`` succeeded Hermes calls
+``on_session_start(session, boundary_reason="compression", old_session_id=...)`` on the engine
+(``conversation_compression._notify_context_engine_compression_complete``, in place and on rotation). ``compress()``
+only remembers what it returned (``_pending``); that hook writes the ``commits`` row. A result Hermes rejects (growth
+guard, no progress, timeout, lease lost) never reaches the hook, and the next ``compress()`` overwrites the memory.
 
 The database is the only truth. The engine keeps no context state: ``bind_session_state`` / ``on_session_start`` only
 set the session ID; every call reads the tree from the database. What is kept in memory is a cache that can only be too
@@ -16,15 +24,17 @@ so each thread that calls the engine gets its own :class:`Store` (a clone opens 
 import json
 import logging
 import threading
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.context_engine import ContextEngine
 
 try:
-    from . import message_blocks
+    from . import compaction, message_blocks
     from .context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops
     from .tree_store import Store
 except ImportError:  # loaded by file path without a package (see __init__.py)
+    import compaction
     import message_blocks
     from context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops
     from tree_store import Store
@@ -43,11 +53,33 @@ def hermes_real_user_message(msg: Dict[str, Any]) -> bool:
         return bool(_is_real_user_turn(msg))
 
 
+def hermes_estimate(messages):
+    """Hermes' own rough token estimate of a message list (the yardstick of its progress rules); chars/4 without Hermes."""
+    try:
+        from agent.model_metadata import estimate_messages_tokens_rough
+        return int(estimate_messages_tokens_rough(messages))
+    except Exception:
+        return compaction.default_estimate(messages)
+
+
+@dataclass
+class _Pending:
+    """What the last ``compress()`` returned, until Hermes confirms the commit."""
+
+    session: str
+    op_id: int
+    rows: int
+
+
 class LynxBlocksEngine(ContextEngine):
     """Block-based context engine. ``summariser(context_texts, replace_texts, focus) -> str`` serves SUM (ticket 1017
     connects the real one); ``db_path`` None means ``LYNX_BLOCKS_DB`` or the default path."""
 
     emit_automatic_compaction_status = False
+    # Hermes gates its turn-start preflight on ``len(messages) > protect_first_n + protect_last_n + 1``; the engine decides
+    # itself (our own protection rules), so even a short transcript can get its durable commit.
+    protect_first_n = 0
+    protect_last_n = 0
 
     def __init__(self, config: Optional[EngineConfig] = None, summariser=None, db_path=None,
                  is_real_user_message=None):
@@ -57,8 +89,13 @@ class LynxBlocksEngine(ContextEngine):
         self.is_real_user_message = is_real_user_message or hermes_real_user_message
         self.session_id: Optional[str] = None
         self._local = threading.local()
-        self._known: Dict[str, int] = {}  # message_uid -> block: cache of registrations
+        self._known: Dict[str, int] = {}  # message_uid -> block: cache of registrations (of ``session_id``)
         self._last_rendered_size = 0
+        self._lock = threading.Lock()
+        self._pending: Optional[_Pending] = None  # last compress() result, until Hermes confirms it
+        self._ticket = None  # the list should_compress_preflight() said yes to, until compress() or the next request
+        self._skip = None  # (session, signature): a commit that did not shrink anything; not asked for again
+        self._pending_signature = None
 
     @property
     def name(self) -> str:
@@ -93,12 +130,42 @@ class LynxBlocksEngine(ContextEngine):
 
     def bind_session_state(self, session_db=None, session_id=None, persistence=None, **kwargs) -> None:
         """Only sets the session ID; nothing is rebuilt (the database has everything)."""
+        self._set_session(session_id)
+
+    def _set_session(self, session_id) -> None:
         if session_id:
+            if session_id != self.session_id:
+                self._known = {}  # message_uid -> block is per session (a branch copy shares the uids)
+                self._skip = None
             self.session_id = session_id
 
     def on_session_start(self, session_id: str, **kwargs) -> None:
-        if session_id:
-            self.session_id = session_id
+        """Session binding; with ``boundary_reason="compression"`` also the confirmation of a commit (module doc)."""
+        if kwargs.get("boundary_reason") == "compression":
+            with self._lock:
+                pending, self._pending = self._pending, None
+            if pending is not None:
+                if pending.session != session_id:
+                    log.warning("a compression moved the session %s to %s: the tree does not follow a rotation; keep "
+                                "compression.in_place: true", pending.session, session_id)
+                else:
+                    try:
+                        self.store().record_commit(pending.session, pending.op_id, pending.rows)
+                    except Exception:
+                        log.warning("could not record the commit", exc_info=True)
+        self._set_session(session_id)
+
+    def on_session_reset(self) -> None:
+        super().on_session_reset()
+        self._known = {}
+        self._skip = None
+        self._ticket = None
+        with self._lock:
+            self._pending = None
+
+    def _real_user(self, msg) -> bool:
+        """Hermes' real user message test, minus our own stub rows (they are ``user`` rows but no human message)."""
+        return not message_blocks.is_stub_row(self.session_id, msg) and bool(self.is_real_user_message(msg))
 
     def clone_for_agent(self) -> "LynxBlocksEngine":
         """A new engine with its own connection; copies only configuration and budget numbers, no context state."""
@@ -113,6 +180,7 @@ class LynxBlocksEngine(ContextEngine):
                        budget_tokens=0):
         """Register new rows as leaves and render the frontier of the session into this request (see
         :func:`message_blocks.build_request`). None (request unchanged) without a session or conversation rows."""
+        self._ticket = None  # a request was built: a pending preflight ticket is stale
         if not self.session_id or not conversation_messages:
             return None
         out = message_blocks.build_request(self.store(), self.session_id, request_messages, conversation_messages,
@@ -130,12 +198,13 @@ class LynxBlocksEngine(ContextEngine):
         if name != TOOL_SCHEMA["name"]:
             return json.dumps({"error": "Unknown context engine tool: %s" % name})
         return run_context_ops(self.store(), self.session_id, args, kwargs.get("messages"), config=self.config,
-                               is_real_user_msg=self.is_real_user_message, summariser=self.summariser,
+                               is_real_user_msg=self._real_user, summariser=self.summariser,
                                context_length=self.context_length, known=self._known)
 
     # ------------------------------------------------------------------ usage and compaction (1016/1017)
 
     def update_from_response(self, usage: Dict[str, Any]) -> None:
+        self._ticket = None
         self.last_prompt_tokens = usage.get("prompt_tokens", 0)
         self.last_completion_tokens = usage.get("completion_tokens", 0)
         self.last_total_tokens = usage.get("total_tokens", 0)
@@ -149,13 +218,121 @@ class LynxBlocksEngine(ContextEngine):
         except Exception:  # logging must never break a turn
             log.warning("could not write the usage row", exc_info=True)
 
+    def update_model(self, model, context_length, base_url="", api_key="", provider="", api_mode=""):
+        """Window and emergency line (``threshold_tokens`` = ``emergency_fraction`` x window, default 0.90). The host's
+        ``compression.threshold`` and ``model_thresholds`` do not apply: only an emergency compresses."""
+        self.context_length = context_length
+        self.threshold_tokens = int(context_length * self.config.emergency_fraction)
+
+    # ------------------------------------------------------------------ own size
+
+    def _overhead_tokens(self) -> int:
+        """System prompt and tool schemas, measured: prompt tokens of the last response minus the conversation part."""
+        try:
+            row = self.store().last_usage(self.session_id)
+        except Exception:
+            return 0
+        if not row or not row["prompt_tokens"] or not row["rendered_size"]:
+            return 0
+        return max(0, int(row["prompt_tokens"]) - int(row["rendered_size"]) // compaction.CHARS_PER_TOKEN)
+
+    def own_tokens(self) -> Optional[int]:
+        """Fold-aware size: rendered frontier (characters / 4) plus the measured overhead; None without a session.
+        Rows that are not registered yet (appended since the last request) are not in it."""
+        if not self.session_id:
+            return None
+        chars = self.store().fill_chars(self.session_id)
+        return chars // compaction.CHARS_PER_TOKEN + self._overhead_tokens()
+
+    def emergency_line(self) -> int:
+        """Tokens above which the context is in an emergency: ``emergency_fraction`` x window. Computed from the window, not
+        read from ``threshold_tokens``: the host lowers that attribute when its (here unused) auxiliary summary model has a
+        smaller window (``conversation_compression._lower_threshold_to_aux_context``), which must not move our line."""
+        return int((self.context_length or 0) * self.config.emergency_fraction)
+
     def should_compress(self, prompt_tokens: Optional[int] = None) -> bool:
-        return False
+        """True only above the emergency line, on our own size; the host's figure (stored rows, unfolded) is ignored."""
+        if not self.emergency_line():
+            return False
+        try:
+            own = self.own_tokens()
+        except Exception:
+            log.warning("could not measure the context", exc_info=True)
+            return False
+        return own is not None and own > self.emergency_line()
+
+    def should_compress_info(self, prompt_tokens: Optional[int] = None):
+        """``(should_compress, None)``: never a block reason, because a reason makes Hermes warn and skip the preflight
+        commit."""
+        return self.should_compress(prompt_tokens), None
+
+    # ------------------------------------------------------------------ compaction
+
+    def should_compress_preflight(self, messages: List[Dict[str, Any]]) -> bool:
+        """True when the stored rows differ from the frontier (request-only folds exist), so ``compress()`` should write
+        them durably. At most once per turn: Hermes asks once at turn start and runs exactly one pass. A difference
+        that a commit could not shrink (``_skip``) is not asked for again until it changes."""
+        if not self.session_id or not messages:
+            return False
+        try:
+            differs, signature = compaction.pending_difference(self.store(), self.session_id, messages,
+                                                               known=self._known, rendered=self._rendered)
+        except Exception:
+            log.warning("preflight check failed; no commit", exc_info=True)
+            return False
+        if not differs or self._skip == (self.session_id, signature):
+            return False
+        self._ticket = (messages, len(messages), message_blocks.message_uid(messages[-1]))
+        self._pending_signature = signature
+        return True
+
+    def has_content_to_compress(self, messages: List[Dict[str, Any]]) -> bool:
+        """False when nothing is pending and every block is protected or already a stub: ``/compress`` says so."""
+        if not self.session_id or not messages:
+            return False
+        try:
+            if self.should_compress_preflight(messages):
+                self._ticket = None
+                return True
+            return compaction.foldable(self.store(), self.session_id, messages, config=self.config,
+                                       is_real_user=self._real_user, known=self._known, rendered=self._rendered)
+        except Exception:
+            log.warning("has_content_to_compress failed", exc_info=True)
+            return True
 
     def compress(self, messages: List[Dict[str, Any]], current_tokens: Optional[int] = None,
-                 focus_topic: Optional[str] = None, force: bool = False, memory_context: str = "") -> List[Dict[str, Any]]:
-        return messages
-
-    def update_model(self, model, context_length, base_url="", api_key="", provider="", api_mode=""):
-        self.context_length = context_length
-        self.threshold_tokens = int(context_length * 0.90)
+                 focus_topic: Optional[str] = None, force: bool = False, memory_context: str = "",
+                 bypass_cooldown: bool = False) -> List[Dict[str, Any]]:
+        """Write the frontier into the stored list and, when called for, run the emergency ladder (see
+        :mod:`compaction`). Callers: the turn-start maintenance commit (``should_compress_preflight`` said yes: commit
+        only), our own emergency (``should_compress``), gateway hygiene, idle and cache-edge compaction (commit; the ladder
+        only above the emergency line), manual ``/compress`` (``force``: fold down to the target), provider-proven overflow
+        (``bypass_cooldown``: fold whatever it takes to shrink). Returns the list unchanged when nothing could shrink.
+        Never raises: an error leaves the list as it is."""
+        ticket, self._ticket = self._ticket, None
+        session = self.session_id
+        if not session or not messages:
+            return messages
+        commit_only = (ticket is not None and not force and not bypass_cooldown and (
+            ticket[0] is messages or ticket[1:] == (len(messages), message_blocks.message_uid(messages[-1]))))
+        window = self.context_length or 0
+        try:
+            outcome = compaction.compress_rows(
+                self.store(), session, messages, config=self.config, is_real_user=self._real_user, known=self._known,
+                estimate=hermes_estimate, line_tokens=self.emergency_line(), overhead_tokens=self._overhead_tokens(),
+                target_tokens=int(window * self.config.emergency_target) if window else 0,
+                must_shrink=bypass_cooldown, to_target=force)
+        except Exception:
+            log.exception("compress() failed; the stored list stays as it is")
+            return messages
+        if outcome.plan is None:
+            log.info("compress(): nothing written (%s)", outcome.reason)
+            if commit_only:
+                self._skip = (session, getattr(self, "_pending_signature", None))
+            return messages
+        plan = outcome.plan
+        with self._lock:
+            self._pending = _Pending(session, plan.op_id, len(plan.rows))
+        log.info("compress(): %s, %d -> %d rows, %d new emergency folds", plan.mode, len(messages), len(plan.rows),
+                 plan.new_nodes)
+        return plan.rows

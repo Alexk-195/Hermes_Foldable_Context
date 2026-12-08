@@ -1,0 +1,404 @@
+# @file_purpose Durable commit and emergency ladder of the lynx_blocks engine: stored rows vs frontier, stub rows with engine uids, folding of the oldest unprotected blocks, size and progress rules
+# @keywords compaction compress_rows pending_difference build_rows emergency ladder group fold stub row stub_uid emergency_compress should_compress_preflight tool pairs progress 5 percent compression_exhausted tree_ops apply_ops protected
+"""Durable commit and emergency compaction (ticket 1016; parent 1010 "How the plugin works" 3 and 5).
+
+Pure Python, no Hermes imports (the token estimator is passed in).
+
+**What "stored rows" and "frontier" mean.** Hermes keeps a stored message list (rows with ``message_uid``); the
+knowledge tree keeps the frontier, the context the model sees. ``select_context`` renders the frontier into every
+request, so folds work at once as request-only changes. A *durable commit* writes the frontier into the stored list:
+a leaf that is still visible stays as its original row, an inner node (fold stub, summary) becomes a new ``user`` row
+whose ``message_uid`` is ``message_blocks.stub_uid(session, block)`` and whose content is the rendered text of the
+node, a folded leaf disappears. Rendering of the committed list is byte-identical to the request-only rendering:
+visible leaves keep their request message, stub rows are recognised by their uid and rendered from the node again.
+
+**Pending difference** (:func:`pending_difference`): the commit is needed exactly when the blocks the stored rows
+stand for differ from the frontier (restricted to blocks that have a stored row). The newest plain assistant reply is
+ignored when the frontier folded it: the host re-inserts that row at every commit (``_ensure_compressed_keeps_last_
+assistant_reply``), so it would stay a difference forever.
+
+**Ladder** (:func:`compress_rows`):
+
+1. commit what is pending (request-only folds);
+2. only when the context is above the emergency line, or the call is a manual ``/compress`` or a provider-proven
+   overflow: fold the oldest unprotected blocks into inner nodes with generated stubs (author ``emergency_compress``,
+   through :func:`tree_ops.apply_ops`, so every fold is an ``ops`` row, an edge and a stub file);
+3. protection rules are the ones of ``context_ops`` and a tool call is never separated from its results;
+4. still too big: group-fold the oldest stubs into one inner node.
+
+It stops when the fold-aware size is at the target (``emergency_target`` of the window) and the stored list is at
+least ``MIN_SHRINK`` smaller. Hermes' own progress rule (``turn_context.compression_made_progress``, overflow scoring
+in ``turn_overflow``) is: fewer rows, or fewer than 95 % of the rough tokens; the ladder aims at 90 % so the rule holds
+with margin. Nothing foldable (everything protected) returns None: the list stays as it is.
+"""
+import logging
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+try:
+    from . import block_id
+    from .message_blocks import (call_ids, content_text, is_stub_row, leaf_text, message_uid, protected_blocks,
+                                 register_messages, stub_block, stub_uid)
+    from .ops_parser import FoldOp
+    from .tree_ops import apply_ops
+    from .tree_store import span
+except ImportError:  # loaded as top-level modules (tests, loading by file path)
+    import block_id
+    from message_blocks import (call_ids, content_text, is_stub_row, leaf_text, message_uid, protected_blocks,
+                                register_messages, stub_block, stub_uid)
+    from ops_parser import FoldOp
+    from tree_ops import apply_ops
+    from tree_store import span
+
+log = logging.getLogger("lynx_blocks.compaction")
+
+CHARS_PER_TOKEN = 4
+MIN_SHRINK = 0.10  # the ladder aims at a stored list this much smaller (Hermes demands more than 5 %)
+RUN_LIMIT = 50  # blocks per generated fold
+STUB_SNIPPET = 60  # characters of a block shown in a generated stub
+STUB_MAX = 400  # characters of a generated stub
+ROUNDS = 4  # planning rounds of the leaf ladder
+
+
+def default_estimate(messages):
+    """Fallback token estimate (the engine passes Hermes' own ``estimate_messages_tokens_rough``)."""
+    return sum(len(leaf_text(m)) + 4 for m in messages) // CHARS_PER_TOKEN
+
+
+@dataclass
+class CommitPlan:
+    """The stored list a commit would write: ``rows`` and, per row, ``origin`` = index of the input row it is a copy of
+    (None for a new stub row); ``op_id`` the frontier version it contains."""
+
+    rows: List[Dict[str, Any]]
+    origin: List[Optional[int]]
+    op_id: int
+    new_nodes: int = 0
+    mode: str = ""
+    notes: List[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------------------------------- state
+
+class _State:
+    """Stored rows of one list set against the frontier of the session."""
+
+    def __init__(self, store, session, messages, by_uid, nodes):
+        self.session, self.messages, self.nodes = session, messages, nodes
+        self.frontier = {n.block_id: n for n in nodes}
+        self.rows_by_block = {}  # block -> index of its (last) stored row
+        self.stored = []  # blocks the stored rows stand for, in row order, each once (its last row)
+        order = {}
+        self.unstamped_from = len(messages)
+        for i, msg in enumerate(messages):
+            uid = message_uid(msg)
+            if uid is None:
+                self.unstamped_from = min(self.unstamped_from, i)
+                continue
+            bid = stub_block(session, uid) or by_uid.get(uid)
+            if bid is not None:
+                order[bid] = i
+        for bid, i in sorted(order.items(), key=lambda kv: kv[1]):
+            self.stored.append(bid)
+            self.rows_by_block[bid] = i
+        self.anchor = host_anchor_block(messages, order)
+
+    def expected(self):
+        """The frontier restricted to what the stored list can hold: inner nodes and leaves that have a row."""
+        return [n.block_id for n in self.nodes if n.kind != "leaf" or n.block_id in self.rows_by_block]
+
+    def actual(self):
+        """The blocks of the stored rows, without the host-pinned reply when the frontier folded it."""
+        return [b for b in self.stored if not (b == self.anchor and b not in self.frontier)]
+
+
+def host_anchor_block(messages, order):
+    """Block of the newest plain assistant reply (text, no tool calls) among the stored rows, or None: the host keeps
+    that row live at every commit."""
+    index = {i: b for b, i in order.items()}
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if (m.get("role") == "assistant" and not m.get("tool_calls") and i in index
+                and content_text(m.get("content")).strip()):
+            return index[i]
+    return None
+
+
+def pending_difference(store, session, messages, *, known=None, turn=None, rendered=None):
+    """``(differs, signature)``: whether the stored rows differ from the frontier; ``signature`` names the differing
+    blocks (the same difference gives the same signature). Registers new rows first, like ``select_context`` does."""
+    by_uid = register_messages(store, session, messages, turn, known)
+    nodes = (rendered or store.render)(session)
+    state = _State(store, session, messages, by_uid, nodes)
+    expected, actual = state.expected(), state.actual()
+    if expected == actual:
+        return False, frozenset()
+    return True, frozenset(set(expected) ^ set(actual)) or frozenset({-1})
+
+
+# ---------------------------------------------------------------------------------------------------- rows
+
+def _copy_row(msg):
+    row = dict(msg)
+    row.pop("_db_persisted", None)  # Hermes' persistence marker: a committed copy is inserted anew
+    return row
+
+
+def build_rows(state, op_id):
+    """The stored list for the current frontier: ``CommitPlan`` (rows, origin). Rows without ``message_uid`` at the end
+    of the input pass through unchanged. None when an unstamped row sits between stamped ones."""
+    messages = state.messages
+    if any(message_uid(m) for m in messages[state.unstamped_from:]):
+        return None
+    rows, origin = [], []
+    for n in state.nodes:
+        if n.kind == "leaf":
+            i = state.rows_by_block.get(n.block_id)
+            if i is not None:
+                rows.append(_copy_row(messages[i]))
+                origin.append(i)
+        else:
+            rows.append({"role": "user", "content": n.text, "message_uid": stub_uid(state.session, n.block_id)})
+            origin.append(None)
+    for i in range(state.unstamped_from, len(messages)):
+        rows.append(_copy_row(messages[i]))
+        origin.append(i)
+    return CommitPlan(rows, origin, op_id)
+
+
+def tag_tail(plan, messages, tag="_compaction_tail"):
+    """Tag the rows at the end of the new list that are the very rows at the end of the old one (Hermes archives their
+    originals as superseded duplicates, not as compacted)."""
+    j, k = len(plan.rows) - 1, len(messages) - 1
+    while j >= 0 and k >= 0 and plan.origin[j] == k:
+        plan.rows[j][tag] = True
+        j -= 1
+        k -= 1
+
+
+def tool_pairs_ok(rows):
+    """No tool result without the assistant row that holds its call right before it (results of one call may follow each
+    other); no call in the middle that is missing a result. Calls without results at the very end are the running turn."""
+    open_ids = None
+    for i, m in enumerate(rows):
+        role = m.get("role")
+        if role == "assistant":
+            if open_ids:
+                return False  # the previous call never got its results
+            open_ids = set(call_ids(m)) or None
+        elif role == "tool":
+            if not open_ids or m.get("tool_call_id") not in open_ids:
+                return False
+            open_ids.discard(m.get("tool_call_id"))
+        else:
+            if open_ids:
+                return False
+            open_ids = None
+    return True
+
+
+# ---------------------------------------------------------------------------------------------------- emergency folds
+
+def _snippet(text, n=STUB_SNIPPET):
+    flat = " ".join(str(text).split())
+    return flat[:n] + ("..." if len(flat) > n else "")
+
+
+def stub_text(texts_by_role, many):
+    """Generated stub for an emergency fold: counts and the start of up to three blocks (no LLM)."""
+    counts = {}
+    for role, _ in texts_by_role:
+        counts[role] = counts.get(role, 0) + 1
+    head = "emergency compaction of %d blocks (%s)" % (many, ", ".join("%s %d" % (r, c) for r, c in sorted(counts.items())))
+    shown = [("%s: %s" % (role, _snippet(text))) for role, text in texts_by_role if text.strip()][:3]
+    text = head + (". Start: " + " | ".join(shown) if shown else "") + ". LOD restores the originals."
+    return text[:STUB_MAX]
+
+
+def group_stub_text(texts):
+    shown = [_snippet(t, 40) for t in texts[:3]]
+    return ("emergency group fold of %d earlier stubs: %s. LOD restores them." % (len(texts), " | ".join(shown)))[:STUB_MAX]
+
+
+def _units(store, state, protected):
+    """Foldable units of leaf blocks, oldest first: a tool pair (call and results) is one unit; a unit with a protected
+    or stub member is skipped. Each unit is a list of blocks in frontier order."""
+    pos = {n.block_id: i for i, n in enumerate(state.nodes)}
+    out, seen = [], set()
+    for n in state.nodes:
+        b = n.block_id
+        if n.kind != "leaf" or b in seen or b not in state.rows_by_block:
+            continue
+        group = sorted((m for m in store.pair_group(b) if m in pos), key=pos.__getitem__)
+        seen.update(group)
+        if any(m in protected or state.frontier[m].kind != "leaf" or m not in state.rows_by_block for m in group):
+            continue
+        out.append(group)
+    return out
+
+
+def _runs(units, pos, limit=RUN_LIMIT):
+    """Group units into runs of blocks that are neighbours in the frontier (one stub per run, at most ``limit`` blocks).
+    A tool pair that is not contiguous in the frontier stands alone."""
+    runs, cur = [], []
+    for unit in units:
+        if pos[unit[-1]] - pos[unit[0]] + 1 != len(unit):
+            if cur:
+                runs.append(cur)
+            runs.append(list(unit))
+            cur = []
+        elif cur and pos[unit[0]] == pos[cur[-1]] + 1 and len(cur) + len(unit) <= limit:
+            cur.extend(unit)
+        else:
+            if cur:
+                runs.append(cur)
+            cur = list(unit)
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def _apply_fold(store, session, run, text, turn, protected, is_real_user):
+    """One generated FLD through ``tree_ops`` (author ``emergency_compress``); returns the OpResult."""
+    raw = "FLD %s %s" % (span(run), text)
+    op = FoldOp(1, raw, list(run), text)
+    [res] = apply_ops(store, session, [op], author="emergency_compress", turn=turn, protected=protected,
+                      is_real_user=is_real_user, max_ids=10 ** 6)
+    return res
+
+
+@dataclass
+class Outcome:
+    plan: Optional[CommitPlan]
+    reason: str = ""
+
+
+def compress_rows(store, session, messages, *, config, is_real_user, known=None, estimate=default_estimate,
+                  line_tokens=0, target_tokens=0, overhead_tokens=0, must_shrink=False, to_target=False):
+    """Compute the committed stored list (and run the emergency ladder when it is called for); see the module doc.
+
+    ``line_tokens``: emergency line (0 = unknown, never above); ``target_tokens``: where the ladder stops (0 = only the
+    stored-list shrink counts); ``overhead_tokens``: system prompt and tool schemas added to the fold-aware size;
+    ``must_shrink``: provider proven overflow, shrink whatever it takes; ``to_target``: manual ``/compress``, fold down
+    to the target. Without these two the ladder runs only above the line, so a plain commit stays a commit.
+    Returns :class:`Outcome`: ``plan`` None means "leave the list as it is" (reason says why).
+    """
+    turn = sum(1 for m in messages if is_real_user(m))
+    by_uid = register_messages(store, session, messages, turn, known)
+    nodes = store.render(session)
+    state = _State(store, session, messages, by_uid, nodes)
+    in_tokens = estimate([_strip(m) for m in messages])  # without Hermes' persistence markers, like the new rows
+
+    def own_tokens():
+        return store.fill_chars(session) // CHARS_PER_TOKEN + overhead_tokens
+
+    def stored_tokens(plan):
+        return estimate(plan.rows)
+
+    plan = build_rows(state, store.latest_op_id(session))
+    if plan is None:
+        return Outcome(None, "a row without message_uid sits between rows that have one")
+    own = own_tokens()
+    ladder = must_shrink or to_target or bool(line_tokens and own > line_tokens)
+    new_nodes = 0
+    if ladder:
+        protected = protected_blocks(messages, by_uid, is_real_user, config.keep_users, config.keep_pairs)
+        for _ in range(ROUNDS):
+            out_tokens = stored_tokens(plan)
+            own = own_tokens()
+            if (not target_tokens or own <= target_tokens) and out_tokens <= in_tokens * (1 - MIN_SHRINK):
+                break
+            goals = dict(goal_own=max(0, own - target_tokens) if target_tokens else 0,
+                         goal_stored=max(0, out_tokens - int(in_tokens * (1 - MIN_SHRINK))), estimate=estimate)
+            made = _fold_round(store, session, state, protected, turn, is_real_user, leaf=True, **goals)
+            if not made:  # no leaf left (or none worth folding): group-fold the stubs
+                made = _fold_round(store, session, state, protected, turn, is_real_user, leaf=False, **goals)
+            if not made:
+                break
+            new_nodes += made
+            state = _State(store, session, messages, by_uid, store.render(session))
+            plan = build_rows(state, store.latest_op_id(session))
+            if plan is None:
+                return Outcome(None, "a row without message_uid sits between rows that have one")
+        plan.new_nodes = new_nodes
+    plan.mode = "ladder" if ladder else "commit"
+    out_tokens = stored_tokens(plan)
+    if plan.rows == [_strip(m) for m in messages] or not (out_tokens < in_tokens):
+        return Outcome(None, "no shrink possible (%d -> %d tokens, %d new folds)" % (in_tokens, out_tokens, new_nodes))
+    if not tool_pairs_ok(plan.rows):
+        log.error("the committed list would split a tool pair; list left unchanged")
+        return Outcome(None, "tool pair check failed")
+    tag_tail(plan, messages)
+    return Outcome(plan, "")
+
+
+def _strip(m):
+    return {k: v for k, v in m.items() if k != "_db_persisted"}
+
+
+def _fold_round(store, session, state, protected, turn, is_real_user, *, goal_own, goal_stored, estimate, leaf):
+    """Fold the oldest foldable blocks until the planned savings reach the goals (token estimates); returns the number of
+    new inner nodes. ``leaf`` False: group-fold the stubs instead."""
+    pos = {n.block_id: i for i, n in enumerate(state.nodes)}
+    made = 0
+    if leaf:
+        units = _units(store, state, protected)
+        chosen, own_saved, stored_saved = [], 0, 0
+        for unit in units:
+            if own_saved >= goal_own and stored_saved >= goal_stored and chosen:
+                break
+            chosen.append(unit)
+            own_saved += sum(len(state.nodes[pos[b]].text) for b in unit) // CHARS_PER_TOKEN
+            stored_saved += estimate([state.messages[state.rows_by_block[b]] for b in unit])
+        for run in _runs(chosen, pos):
+            nodes = [state.nodes[pos[b]] for b in run]
+            roles = [(state.nodes[pos[b]].role or "block", state.nodes[pos[b]].text) for b in run]
+            text = stub_text([(r, _strip_id(t)) for r, t in roles], len(run))
+            if len(text) + 40 >= sum(len(n.text) for n in nodes):
+                continue  # the stub would not be smaller than what it replaces
+            res = _apply_fold(store, session, run, text, turn, protected, is_real_user)
+            if res.status == "applied":
+                made += 1
+            else:
+                log.warning("emergency fold rejected: %s", res.reason)
+        return made
+    # group-fold the stubs: runs of two or more neighbouring inner nodes, oldest first
+    inner = [n.block_id for n in state.nodes if n.kind != "leaf"]
+    run, runs = [], []
+    for b in inner:
+        if run and pos[b] == pos[run[-1]] + 1 and len(run) < RUN_LIMIT:
+            run.append(b)
+        else:
+            if len(run) > 1:
+                runs.append(run)
+            run = [b]
+    if len(run) > 1:
+        runs.append(run)
+    for run in runs:
+        texts = [state.nodes[pos[b]].text for b in run]
+        text = group_stub_text(texts)
+        if len(text) + 40 >= sum(len(t) for t in texts):
+            continue
+        res = _apply_fold(store, session, run, text, turn, protected, is_real_user)
+        if res.status == "applied":
+            made += 1
+        else:
+            log.warning("emergency group fold rejected: %s", res.reason)
+    return made
+
+
+def _strip_id(text):
+    """A block's rendered text without its leading ``[B-x] `` label."""
+    if text.startswith("[") and "] " in text[:40]:
+        return text.split("] ", 1)[1]
+    return text
+
+
+def foldable(store, session, messages, *, config, is_real_user, known=None, rendered=None):
+    """True when an emergency ladder could fold at least one unit (``has_content_to_compress``)."""
+    by_uid = register_messages(store, session, messages, None, known)
+    state = _State(store, session, messages, by_uid, (rendered or store.render)(session))
+    protected = protected_blocks(messages, by_uid, is_real_user, config.keep_users, config.keep_pairs)
+    if _units(store, state, protected):
+        return True
+    return sum(1 for n in state.nodes if n.kind != "leaf") > 1

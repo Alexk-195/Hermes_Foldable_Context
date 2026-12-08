@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS blocks (
     created_at REAL NOT NULL,
     pair_of INTEGER
 );
-CREATE UNIQUE INDEX IF NOT EXISTS blocks_message_uid ON blocks (message_uid) WHERE message_uid IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS blocks_session_uid ON blocks (session, message_uid) WHERE message_uid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS blocks_pair_of ON blocks (pair_of) WHERE pair_of IS NOT NULL;
 CREATE TABLE IF NOT EXISTS block_files (
     block_id INTEGER PRIMARY KEY,
@@ -116,8 +116,15 @@ CREATE TABLE IF NOT EXISTS usage (
     rendered_size INTEGER,
     created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS commits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session TEXT NOT NULL,
+    op_id INTEGER NOT NULL,
+    rows INTEGER,
+    created_at REAL NOT NULL
+);
 """
-TABLES = ("blocks", "block_files", "block_state", "edges", "frontier", "ops", "usage")
+TABLES = ("blocks", "block_files", "block_state", "edges", "frontier", "ops", "usage", "commits")
 TRIGGERS = "".join(
     "CREATE TRIGGER IF NOT EXISTS %s_no_%s BEFORE %s ON %s BEGIN SELECT RAISE(ABORT, 'lynx_blocks: append-only'); END;\n"
     % (t, w.lower(), w, t) for t in TABLES for w in ("UPDATE", "DELETE"))
@@ -238,6 +245,7 @@ class Store:
 
     def _init_schema(self):
         with self.transaction():  # executescript would commit, so the statements are run one by one
+            self.conn.execute("DROP INDEX IF EXISTS blocks_message_uid")  # 1016: uids are unique per session now
             for stmt in (SCHEMA + TRIGGERS).split(";\n"):
                 if stmt.strip():
                     self.conn.execute(stmt)
@@ -274,13 +282,15 @@ class Store:
         with self.transaction() as tx:
             for kind, role, uid, pair_uid in specs:
                 if uid:
-                    row = self.conn.execute("SELECT id FROM blocks WHERE message_uid = ?", (uid,)).fetchone()
+                    row = self.conn.execute("SELECT id FROM blocks WHERE session = ? AND message_uid = ?",
+                                            (session, uid)).fetchone()
                     if row:
                         out.append((row[0], False))
                         continue
                 pair_of = None
                 if pair_uid:
-                    row = self.conn.execute("SELECT id FROM blocks WHERE message_uid = ?", (pair_uid,)).fetchone()
+                    row = self.conn.execute("SELECT id FROM blocks WHERE session = ? AND message_uid = ?",
+                                            (session, pair_uid)).fetchone()
                     pair_of = row[0] if row else None
                 cur = self.conn.execute(
                     "INSERT INTO blocks (session, message_uid, role, kind, created_at, pair_of) VALUES (?,?,?,?,?,?)",
@@ -337,13 +347,15 @@ class Store:
     def register_leaves(self, session, leaves, turn=None):
         """Register messages as leaf blocks and append them to the frontier; returns their block numbers in order.
 
-        A ``message_uid`` that is registered already returns its existing block (nothing is written for it), so
-        calling this on every request is cheap. New leaves are one transaction with one ``REG`` op row.
+        A ``message_uid`` that is registered already *in this session* returns its existing block (nothing is
+        written for it), so calling this on every request is cheap. The same uid in another session (a branch copy
+        of the rows) gets a block of its own there: every session has its own tree (ticket 1016). New leaves are one transaction with one ``REG`` op row.
         """
         known = {}
         todo = []
         for leaf in leaves:
-            row = self.conn.execute("SELECT id FROM blocks WHERE message_uid = ?", (leaf.message_uid,)).fetchone()
+            row = self.conn.execute("SELECT id FROM blocks WHERE session = ? AND message_uid = ?",
+                                    (session, leaf.message_uid)).fetchone()
             if row:
                 known[leaf.message_uid] = row[0]
             elif leaf.message_uid not in [t.message_uid for t in todo]:
@@ -500,6 +512,22 @@ class Store:
                 "INSERT INTO usage (session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, "
                 "rendered_size, created_at) VALUES (?,?,?,?,?,?,?)",
                 (session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, rendered_size, time.time()))
+
+    def last_usage(self, session):
+        """The newest ``usage`` row of the session as a dict, or None."""
+        row = self.conn.execute("SELECT * FROM usage WHERE session = ? ORDER BY id DESC LIMIT 1", (session,)).fetchone()
+        return dict(row) if row else None
+
+    def record_commit(self, session, op_id, rows):
+        """Log that Hermes accepted a durable commit: its stored rows now contain the frontier as of op ``op_id``
+        (``rows`` = number of stored rows written)."""
+        with self.transaction() as tx:
+            tx.conn.execute("INSERT INTO commits (session, op_id, rows, created_at) VALUES (?,?,?,?)",
+                            (session, op_id, rows, time.time()))
+
+    def last_commit(self, session):
+        """Op ID of the newest accepted commit of the session (0 if none)."""
+        return self.conn.execute("SELECT COALESCE(MAX(op_id), 0) FROM commits WHERE session = ?", (session,)).fetchone()[0]
 
     def usage_count(self, session):
         """Number of ``usage`` rows of the session (so the next API call number is this + 1, across instances)."""

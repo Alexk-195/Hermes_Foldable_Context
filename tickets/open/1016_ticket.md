@@ -14,9 +14,9 @@ Sub-ticket of 1010. Make every Hermes compaction path work with our engine. Tick
   5,001-row transcript, `enabled: false` negative case.
 
 ## Acceptance Criteria
-- [ ] Overflow and gateway hygiene go through our `compress()` and never end in `compression_exhausted` (tests)
-- [ ] After a durable commit our rendering of the messages is unchanged (test; Hermes' rebuilt system prompt excluded)
-- [ ] The built-in `ContextCompressor` is never used while `context.engine: lynx_blocks` (assert in tests)
+- [x] Overflow and gateway hygiene go through our `compress()` and never end in `compression_exhausted` (tests)
+- [x] After a durable commit our rendering of the messages is unchanged (test; Hermes' rebuilt system prompt excluded)
+- [x] The built-in `ContextCompressor` is never used while `context.engine: lynx_blocks` (assert in tests)
 
 ## Related Tickets
 - Blocks: 1018

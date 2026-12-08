@@ -9,6 +9,7 @@ folder:./hermes_plugin:# Hermes Agent plugin sources (lynx_blocks context engine
 folder:./hermes_plugin/lynx_blocks:# lynx_blocks: Hermes context engine plugin with block IDs and the context_ops tool
 file:./hermes_plugin/lynx_blocks/__init__.py:Hermes plugin entry: register(ctx) registers the lynx_blocks context engine
 file:./hermes_plugin/lynx_blocks/block_id.py:Block ID codec: B- prefix, Crockford Base32, Luhn mod 32 check character; parsing of ID lists with ranges kept as endpoints
+file:./hermes_plugin/lynx_blocks/compaction.py:Durable commit and emergency ladder of the lynx_blocks engine: stored rows vs frontier, stub rows with engine uids, folding of the oldest unprotected blocks, size and progress rules
 file:./hermes_plugin/lynx_blocks/context_ops_tool.py:The context_ops tool: schema text, EngineConfig from env, run_context_ops (register rows, protection, parse, apply, report with fill level), stub summariser
 file:./hermes_plugin/lynx_blocks/engine.py:LynxBlocksEngine: Hermes ContextEngine that renders the knowledge tree into each request, serves the context_ops tool and logs usage
 file:./hermes_plugin/lynx_blocks/message_blocks.py:Hermes message rows to knowledge-tree leaves and back: leaf registration by message_uid, request rendering of the frontier, protection sets
@@ -18,6 +19,9 @@ folder:./hermes_plugin/lynx_blocks/tests:# pytest tests for the pure-logic modul
 file:./hermes_plugin/lynx_blocks/tests/conftest.py:pytest setup for lynx_blocks: temporary LYNX_BLOCKS_DB per test, package dir on sys.path
 file:./hermes_plugin/lynx_blocks/tests/conv_helpers.py:Test helper: a fake Hermes conversation (rows with message_uid, request copy with system head) for message_blocks, context_ops_tool and engine tests
 file:./hermes_plugin/lynx_blocks/tests/test_block_id.py:Tests of block_id: Java test vectors of lynx_index, round trips, typo detection rate, lookalikes, ID lists and ranges
+file:./hermes_plugin/lynx_blocks/tests/test_compaction.py:Tests of compaction (pure): stub row uids, pending difference, durable commit rows, rendering unchanged after a commit, emergency ladder with protection and tool pairs, group fold, per-session uids (branch copies)
+file:./hermes_plugin/lynx_blocks/tests/test_compaction_engine.py:Engine-level tests of the compaction methods (need Hermes): should_compress, preflight and commit confirmation, update_model line, host threshold lowering, skip marker, overflow mode, host call shape of compress
+file:./hermes_plugin/lynx_blocks/tests/test_compaction_hermes.py:End-to-end tests of the compaction paths against the real Hermes AIAgent (dev worktree): engine preflight commit, overflow recovery, gateway hygiene, compression.enabled false, built-in ContextCompressor never used, rendering unchanged after a durable commit
 file:./hermes_plugin/lynx_blocks/tests/test_context_ops_tool.py:End-to-end tests of run_context_ops on a fake conversation: FLD LOD DRP SUM with a fake summariser, protection, split pairs, typo and unknown IDs, LOD content once, fill level, op log
 file:./hermes_plugin/lynx_blocks/tests/test_engine.py:Engine tests that import Hermes (run with the Hermes test environment): select_context through the host call site, context_ops end to end on a scripted provider, clone sees folds, usage rows, real user helper
 file:./hermes_plugin/lynx_blocks/tests/test_message_blocks.py:Tests of message_blocks: leaf registration by message_uid, deterministic request rendering, fold stubs, replay data, role structure, fail-open cases, protection sets

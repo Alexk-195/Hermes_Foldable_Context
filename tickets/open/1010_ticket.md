@@ -174,7 +174,7 @@ A tool call and its tool result are folded together, never split (strict provide
 | Engine base class | `agent/context_engine.py` L60-266 (F-29PXV) | `ContextEngine` ABC |
 | Plugin registration | `plugins/context_engine/__init__.py` (F-29HQC); `ctx.register_context_engine` (`hermes_cli/plugins_context.py` L552-572, F-5B7D4) | selected in `agent/agent_init.py::_select_context_engine` L1712-1761 (F-2A232) |
 | Per-request rendering | `select_context()`, called from `assemble_api_request` (`agent/turn_request_assembly.py` L168-175, F-29PQ7) | request-only, runs before cache breakpoints are set; must be deterministic |
-| Durable message ID | `message_uid` (`agent/message_metadata.py` L33-37, F-29SP6) | 32 hex, survives restarts and compaction, never sent to the model; a leaf's `B-` ID comes from the machine-wide allocator (see "Block ID creation"), linked by `blocks.message_uid` |
+| Durable message ID | `message_uid` (`agent/message_metadata.py` L33-37, F-29SP6) | 32 hex, survives restarts and compaction, never sent to the model; a leaf's `B-` ID comes from the machine-wide allocator (see "Block ID creation"), linked by `blocks.message_uid`, unique per session (1016: a branch copy or review fork of a session keeps the uids and gets blocks of its own) |
 | Tool | `get_tool_schemas()` / `handle_tool_call(..., messages=...)` (`agent/agent_init.py` L1940-1966, F-2A232; `agent/tool_executor.py` L1732, F-29V9Z) | needs `context_engine` in `enabled_toolsets` when a platform pins toolsets |
 | Durable commit | `should_compress_preflight()` -> one `compress()` at turn start (`agent/turn_context_compaction.py` L486-526, F-29TR1) | host commits in place, archives originals, keeps `message_uid` |
 | Usage / cache metrics | `update_from_response(usage)` after every API call (`agent/turn_usage.py` L171-235, F-2A208) | `cache_read_tokens`, `cache_write_tokens`, `prompt_tokens` |
@@ -200,6 +200,15 @@ A tool call and its tool result are folded together, never split (strict provide
    `_build_system_prompt`, `agent/conversation_compression.py` L3010, L3034, F-2A1SP) and writes a todo
    snapshot into the last user row (`_fold_todo_snapshot` L2919). This is accepted for the target use case;
    commits are therefore batched (at most one per turn) and preferably done when the cache is cold.
+   (1016) The commit writes the frontier into the stored list: a visible leaf stays its original row, an inner
+   node becomes a `user` row whose `message_uid` is `stub_uid(session, block)` (32 hex: marker, session hash,
+   block number; the host keeps engine-set uids) and whose content is the rendered node, a folded leaf is gone.
+   The commit is needed exactly when the blocks of the stored rows differ from the frontier (the newest plain
+   assistant reply is ignored if folded: the host re-inserts it at every commit, which costs one more commit when
+   it is no longer the newest). Hermes confirms an accepted commit with
+   `on_session_start(session, boundary_reason="compression")` (`_notify_context_engine_compression_complete`);
+   only then the engine writes the `commits` row. The engine must not count commits in `compression_count`
+   (Hermes warns "compressed N times" from it).
 4. **Cleanup trigger**: the engine tracks the real size from `update_from_response` and its own fold-aware
    estimate. Above the cleanup line (e.g. 60-70 % of the window) it injects a notice (decision 6) asking the
    LLM to clean up with `context_ops`.
@@ -211,6 +220,13 @@ A tool call and its tool result are folded together, never split (strict provide
    2. fold the oldest unprotected blocks into inner nodes with a generated stub (author `emergency_compress`);
    3. respect the protection rules above and never split a tool pair;
    4. only if still too big, group-fold the oldest stubs into one inner node.
+
+   (1016) Steps 2 and 4 run only above the emergency line (`emergency_fraction` x window, default 0.90), for
+   manual `/compress` (`force`) and for provider-proven overflow (`bypass_cooldown`, the only caller that passes it);
+   other callers (hygiene, idle, cache edge) get the commit only. They fold until the fold-aware size is at
+   `emergency_target` x window (default 0.50) and the stored list is 10 % smaller (Hermes' rule: fewer rows or
+   fewer than 95 % of the rough tokens). A fold whose stub would not be smaller than its sources is skipped; if
+   nothing can be folded (everything protected) the list stays and Hermes ends the turn: the one honest exhausted case.
 6. **Block files and reference database**: the content of every block is a file of its own; the machine-wide
    SQLite database holds only IDs, references and logs (see "Block storage" and "Database schema" below).
    Both are append-only: a block file is written once and never changed, no row is deleted. **Files and
@@ -270,6 +286,7 @@ A tool call and its tool result are folded together, never split (strict provide
 | `frontier` | session, op, position, block ID | the ordered list of rendered nodes, versioned per op |
 | `ops` | op ID, session, turn, op code, raw DSL line, parsed op (JSON: code and IDs only), author, result, reason, fill level before, fill level after, created at | every operation, also rejected ones; the free text (stub, focus) is only in the raw line |
 | `usage` | session, API call, `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size, created at | per API call metrics |
+| `commits` | session, op (frontier version the stored rows now contain), number of stored rows, created at | written when Hermes confirmed a durable commit (1016) |
 
 | Column | Values |
 |---|---|
@@ -311,6 +328,13 @@ compression:
   max_attempts: 3
   model_thresholds: {}
 ```
+
+Plugin settings (environment, like the other `LYNX_BLOCKS_*`): `LYNX_BLOCKS_EMERGENCY_FRACTION` (0.90; the emergency
+line: `should_compress` and `update_model`'s `threshold_tokens`), `LYNX_BLOCKS_EMERGENCY_TARGET` (0.50; where the
+emergency ladder folds down to). The engine sets `protect_first_n = protect_last_n = 0`, because Hermes skips the
+turn-start preflight (and so the durable commit) for transcripts of at most `protect_first_n + protect_last_n + 1`
+rows. The engine computes its line from the window and not from `threshold_tokens`: the host lowers that attribute
+when its (unused) auxiliary summary model has a smaller window.
 
 Hard-off variant for debugging: `compression.enabled: false` (an overflow then fails the turn, no reset).
 `compression.threshold` and the other tuning keys do not reach a plugin engine. Do not subclass the built-in

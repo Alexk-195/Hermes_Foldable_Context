@@ -21,4 +21,6 @@ file:./tickets/done/1013_ticket.md:# Ticket 1013: context_ops DSL: parser and va
 file:./tickets/done/1013_ticket_result.md:# Ticket 1013 Result
 file:./tickets/done/1014_ticket.md:# Ticket 1014: Knowledge tree database and op semantics
 file:./tickets/done/1014_ticket_result.md:# Ticket 1014 Result
+file:./tickets/done/1015_ticket.md:# Ticket 1015: Context engine: rendering, context_ops tool, protection rules, usage log
+file:./tickets/done/1015_ticket_result.md:# Ticket 1015 Result
 

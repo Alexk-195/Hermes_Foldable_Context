@@ -75,6 +75,10 @@ class EngineConfig:
     * ``max_load_chars``: LOD limit per call in rendered characters (``LYNX_BLOCKS_MAX_LOAD_CHARS``);
     * ``cleanup_fraction``: LOD may not take the fill above this share of the context window (0 = no such limit;
       ``LYNX_BLOCKS_CLEANUP_FRACTION``, default 0.65; the cleanup notice of ticket 1017 will use the same line);
+    * ``emergency_fraction``: the emergency line, share of the window above which ``should_compress`` is True and
+      ``update_model`` sets ``threshold_tokens`` (``LYNX_BLOCKS_EMERGENCY_FRACTION``, default 0.90);
+    * ``emergency_target``: share of the window the emergency ladder of ``compress()`` folds down to
+      (``LYNX_BLOCKS_EMERGENCY_TARGET``, default 0.50);
     * ``sum_stub``: use the built-in :func:`stub_summariser` until ticket 1017 connects the real one (``LYNX_BLOCKS_SUM_STUB=1``).
     """
 
@@ -82,6 +86,8 @@ class EngineConfig:
     keep_pairs: int = 3
     max_load_chars: int = DEFAULT_MAX_LOAD_CHARS
     cleanup_fraction: float = 0.65
+    emergency_fraction: float = 0.90
+    emergency_target: float = 0.50
     sum_stub: bool = False
     limits: OpsLimits = field(default_factory=lambda: DEFAULT_LIMITS)
 
@@ -90,6 +96,8 @@ class EngineConfig:
         return cls(keep_users=_env_int("LYNX_BLOCKS_PROTECT_USERS", 2), keep_pairs=_env_int("LYNX_BLOCKS_PROTECT_PAIRS", 3),
                    max_load_chars=_env_int("LYNX_BLOCKS_MAX_LOAD_CHARS", DEFAULT_MAX_LOAD_CHARS),
                    cleanup_fraction=_env_float("LYNX_BLOCKS_CLEANUP_FRACTION", 0.65),
+                   emergency_fraction=_env_float("LYNX_BLOCKS_EMERGENCY_FRACTION", 0.90),
+                   emergency_target=_env_float("LYNX_BLOCKS_EMERGENCY_TARGET", 0.50),
                    sum_stub=os.environ.get("LYNX_BLOCKS_SUM_STUB", "") not in ("", "0"))
 
 

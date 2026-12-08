@@ -20,6 +20,7 @@ Rendering (:func:`build_request`) is a pure function of the database state and i
   the assistant row that holds its call; a tool result whose call is not in the context (can only come from a
   broken tree) becomes a plain ``user`` message instead of an orphan.
 """
+import hashlib
 import json
 import logging
 
@@ -43,6 +44,37 @@ def message_uid(msg):
     """The row's ``message_uid`` if it is a non-empty string, else None."""
     uid = msg.get("message_uid")
     return uid if isinstance(uid, str) and uid else None
+
+
+STUB_UID_PREFIX = "b10cb10c"  # 8 hex digits; then 8 digits of the session hash, then the block number as 16 digits
+
+
+def _session_tag(session):
+    return hashlib.sha1(str(session).encode("utf-8")).hexdigest()[:8]
+
+
+def stub_uid(session, bid):
+    """The ``message_uid`` of the stored row that stands for the inner node ``bid`` of ``session`` (ticket 1016:
+    the host keeps engine-set uids through a commit, so the row can be recognised later). 32 hex digits: marker,
+    session hash, block number. The session is part of it, so the stub rows of a branch copy (another session)
+    are not mistaken for this session's inner nodes."""
+    return "%s%s%016x" % (STUB_UID_PREFIX, _session_tag(session), bid)
+
+
+def stub_block(session, uid):
+    """The inner node a stub row's ``message_uid`` names in ``session``, or None for any other uid."""
+    if (session and isinstance(uid, str) and len(uid) == 32 and uid.startswith(STUB_UID_PREFIX)
+            and uid[8:16] == _session_tag(session)):
+        try:
+            return int(uid[16:], 16)
+        except ValueError:
+            return None
+    return None
+
+
+def is_stub_row(session, msg):
+    """True for a stored row the engine wrote for an inner node (fold stub, summary) of ``session``."""
+    return isinstance(msg, dict) and stub_block(session, message_uid(msg)) is not None
 
 
 def content_text(content):
@@ -84,12 +116,14 @@ def leaf_text(msg):
     return "\n".join(p for p in parts if p)
 
 
-def leaves_from_messages(messages):
-    """``[(index, Leaf)]`` for every row with a ``message_uid``. A tool result names the assistant row that holds
+def leaves_from_messages(messages, session=None):
+    """``[(index, Leaf)]`` for every row with a ``message_uid`` (stub rows of inner nodes of ``session`` excluded). A tool result names the assistant row that holds
     its call (nearest preceding call with that ``tool_call_id``) as ``pair_uid``."""
     out, last_call = [], {}
     for i, msg in enumerate(messages):
         uid = message_uid(msg)
+        if is_stub_row(session, msg):  # an inner node of this session, not a leaf
+            continue
         role = msg.get("role")
         pair = last_call.get(msg.get("tool_call_id")) if role == "tool" else None
         if role == "assistant" and uid:
@@ -107,7 +141,7 @@ def register_messages(store, session, messages, turn=None, known=None):
     (registrations are never undone, so it can only be too small). Returns ``{message_uid: block number}``.
     """
     known = {} if known is None else known
-    wanted = [(i, leaf) for i, leaf in leaves_from_messages(messages)]
+    wanted = [(i, leaf) for i, leaf in leaves_from_messages(messages, session)]
     todo = [leaf for _, leaf in wanted if leaf.message_uid not in known]
     if todo:
         for leaf, bid in zip(todo, store.register_leaves(session, todo, turn)):
@@ -208,9 +242,10 @@ def build_request(store, session, api_messages, conv_messages, *, known=None, tu
         return None
     stamped = conv_messages[:first_unstamped]
     by_uid = register_messages(store, session, stamped, turn, known)
-    api_by_block = {by_uid[uids[i]]: api_messages[offset + i] for i in range(first_unstamped)}
+    leaf_rows = [i for i in range(first_unstamped) if uids[i] in by_uid]  # stub rows are not leaves
+    api_by_block = {by_uid[uids[i]]: api_messages[offset + i] for i in leaf_rows}
     nodes = (rendered or store.render)(session)
-    users = [i for i in range(first_unstamped) if conv_messages[i].get("role") == "user"]
+    users = [i for i in leaf_rows if conv_messages[i].get("role") == "user"]
     if users and by_uid[uids[users[-1]]] not in {n.block_id for n in nodes}:
         # the newest user message is protected, so it can only be missing when the tree does not belong to this session
         log.warning("newest user row is not in the context frontier (session mismatch?); request left unchanged")

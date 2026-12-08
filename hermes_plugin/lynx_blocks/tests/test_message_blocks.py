@@ -169,10 +169,15 @@ def test_uid_missing_in_the_middle_or_misaligned_request_fails_open(store):
     assert mb.build_request(store, S, d.request()[:-1], d.clones()) is None
 
 
-def test_session_mismatch_fails_open(store):
+def test_same_rows_in_another_session_get_blocks_of_their_own(store):
+    """Ticket 1016: a branch copy keeps the message_uids; each session registers them separately (it used to fail open)."""
     c = simple()
-    render(store, c)  # registered in session S
-    assert mb.build_request(store, "other", c.request(), c.clones()) is None
+    first = render(store, c)  # registered in session S
+    other = mb.build_request(store, "other", c.request(), c.clones())
+    assert other is not None and len(other) == len(first)
+    assert [m["content"] for m in other] != [m["content"] for m in first]  # other block IDs
+    assert [m["content"].split("] ", 1)[1] for m in other[1:] if "] " in m["content"]] == \
+        [m["content"].split("] ", 1)[1] for m in first[1:] if "] " in m["content"]]
 
 
 def test_prefill_head_is_kept(store):

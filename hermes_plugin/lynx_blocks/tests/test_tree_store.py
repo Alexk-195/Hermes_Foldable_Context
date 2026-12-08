@@ -91,6 +91,7 @@ def test_triggers_forbid_update_and_delete(lynx_blocks_db, table):
     s.register_leaf("S", "user", "x", "u1")
     tree_ops.apply_ops(s, "S", parse_ops("FLD B-1Y stub"))
     s.log_usage("S", 1, 1, 1, 1, 1)
+    s.record_commit("S", 1, 3)
     for sql in ("UPDATE %s SET rowid = rowid + 1000" % table, "DELETE FROM %s" % table):
         with pytest.raises(sqlite3.DatabaseError, match="append-only"):
             s.conn.execute(sql)
@@ -221,3 +222,26 @@ def test_usage_count_per_session(lynx_blocks_db):
     store.log_usage("A", 2, 12, 1, 2, 6)
     store.log_usage("B", 1, 1, 0, 0, 1)
     assert store.usage_count("A") == 2 and store.usage_count("B") == 1 and store.usage_count("C") == 0
+
+
+def test_commits_and_last_usage(lynx_blocks_db):
+    s = Store()
+    assert s.last_commit("S") == 0 and s.last_usage("S") is None
+    s.record_commit("S", 7, 12)
+    s.record_commit("S", 9, 10)
+    s.record_commit("T", 3, 1)
+    assert s.last_commit("S") == 9 and s.last_commit("T") == 3
+    s.log_usage("S", 1, 100, 10, 5, 400)
+    s.log_usage("S", 2, 200, 20, 5, 800)
+    assert s.last_usage("S")["prompt_tokens"] == 200 and s.last_usage("T") is None
+
+
+def test_old_global_uid_index_is_dropped_on_open(lynx_blocks_db):
+    """A database made before ticket 1016 had a unique index on message_uid alone; opening it removes that index."""
+    s = Store()
+    s.conn.execute("CREATE UNIQUE INDEX blocks_message_uid ON blocks (message_uid) WHERE message_uid IS NOT NULL")
+    s.close()
+    s = Store()
+    s.register_leaf("A", "user", "x", "same-uid")
+    s.register_leaf("B", "user", "x", "same-uid")
+    assert s.frontier("A") != s.frontier("B")
