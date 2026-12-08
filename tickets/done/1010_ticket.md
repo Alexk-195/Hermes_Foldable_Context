@@ -432,18 +432,18 @@ and context size over the run.
 | 1026 | DRP always allowed, u= optional | 1021 |
 
 ## Acceptance Criteria
-- [ ] Plugin loads in Hermes with `context.engine: lynx_blocks`; IDs are rendered from the first request
-- [ ] `context_ops` applies FLD (one and several blocks, group fold), LOD (several references), DRP, SUM immediately; typo and unknown IDs are rejected with distinct
+- [x] Plugin loads in Hermes with `context.engine: lynx_blocks`; IDs are rendered from the first request
+- [x] `context_ops` applies FLD (one and several blocks, group fold), LOD (several references), DRP, SUM immediately; typo and unknown IDs are rejected with distinct
       messages; protected blocks cannot be changed
-- [ ] Every block is a read-only file `blocks/<ID>.md`; every operation (also rejected ones) is in SQLite;
+- [x] Every block is a read-only file `blocks/<ID>.md`; every operation (also rejected ones) is in SQLite;
       DROP keeps file and row, marked `dropped`; no code path deletes or rewrites a file or row (test)
-- [ ] Durable commit and request-only rendering give byte-identical message rendering (test; the system prompt
+- [x] Durable commit and request-only rendering give byte-identical message rendering (test; the system prompt
       rebuilt by Hermes is excluded)
-- [ ] Every stub names its source block IDs; every op is traceable from the database and the context (test)
-- [ ] The knowledge tree is complete: every inner node can be walked down to its original leaves, every
+- [x] Every stub names its source block IDs; every op is traceable from the database and the context (test)
+- [x] The knowledge tree is complete: every inner node can be walked down to its original leaves, every
       frontier state can be rebuilt from the database, and the tree survives a restart (test)
-- [ ] Overflow and gateway hygiene go through our `compress()` and never end in `compression_exhausted` (test)
-- [ ] Cache read/write tokens are logged per call
+- [x] Overflow and gateway hygiene go through our `compress()` and never end in `compression_exhausted` (test)
+- [x] Cache read/write tokens are logged per call
 
 ## Notes
 - Run Hermes' own tests with `scripts/run_tests.sh`, not bare pytest (Hermes `AGENTS.md` L144-146).
