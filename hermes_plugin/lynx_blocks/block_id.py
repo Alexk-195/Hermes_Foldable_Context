@@ -1,5 +1,5 @@
-# @file_purpose Block ID codec: B- prefix, Crockford Base32, Luhn mod 32 check character; parsing of ID lists and ranges
-# @keywords block_id encode decode B- Crockford Base32 Luhn mod 32 check character InvalidBlockIdError BlockIdListError parse_id_list range lookalike probable typo shortest big-endian
+# @file_purpose Block ID codec: B- prefix, Crockford Base32, Luhn mod 32 check character; parsing of ID lists with ranges kept as endpoints
+# @keywords block_id encode decode B- Crockford Base32 Luhn mod 32 check character InvalidBlockIdError BlockIdListError parse_id_items IdRange format_item range lookalike probable typo shortest big-endian
 """Typo-safe block IDs, a faithful Python port of lynx_index ``Uid`` and ``CrockfordBase32Luhn32``.
 
 A block ID is ``B-<payload><check>``, e.g. ``B-1Y``. The payload is the machine-wide block row number
@@ -13,18 +13,19 @@ Two kinds of failure exist:
 * wrong shape or check character -> :class:`InvalidBlockIdError` ("invalid ID (probable typo)"), raised here;
 * well formed ID that is not in the database -> "unknown ID", raised by the database layer (ticket 1014).
 
-Ranges: ``B-a..B-d`` means every number from ``number(a)`` to ``number(d)`` inclusive, by number, not by
-position in the context. Which of those blocks exist and in which context order they stand is resolved
-later by the database layer (ticket 1014); this module only expands numbers.
+Ranges: ``B-a..B-d`` is kept as the two endpoints (:class:`IdRange`), never expanded by number, because
+other sessions' blocks lie between a and d. The database layer (ticket 1014) resolves a range in context
+(frontier) order.
 
 No Hermes imports: this module is pure Python.
 """
+from dataclasses import dataclass
 
 PREFIX = "B"
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 BASE = 32
 MAX_ID = (1 << 63) - 1  # SQLite INTEGER range, same limit as lynx_index (long)
-DEFAULT_MAX_RANGE = 100_000  # largest number of IDs one list or range may expand to
+DEFAULT_MAX_ITEMS = 1000  # largest number of items (IDs and ranges) in one list
 EXAMPLE = "B-1Y"
 EXPECTED_SHAPE = "Expected shape: B-<id>, e.g. " + EXAMPLE
 
@@ -164,21 +165,37 @@ def decode(text):
     return number
 
 
-def parse_id_list(text, max_ids=DEFAULT_MAX_RANGE):
-    """Parse a list and/or range expression into a list of block numbers.
+@dataclass(frozen=True)
+class IdRange:
+    """A range ``B-a..B-d`` kept as its two endpoint numbers. It is **not** expanded by number: block IDs are
+    machine-wide, so blocks of other sessions lie between a and d. The database layer resolves it in frontier
+    order (all context nodes from a to d). ``end`` may be smaller than ``start`` here; that is an error only
+    when the endpoints are looked up in the context."""
+
+    start: int
+    end: int
+
+
+def format_item(item):
+    """``int`` -> ``B-x``, :class:`IdRange` -> ``B-a..B-d``."""
+    if isinstance(item, IdRange):
+        return "%s..%s" % (encode(item.start), encode(item.end))
+    return encode(item)
+
+
+def parse_id_items(text, max_items=DEFAULT_MAX_ITEMS):
+    """Parse a list and/or range expression into a list of items: block numbers (``int``) and :class:`IdRange`.
 
     Items are separated by ``,`` (blanks around items are ignored); an item is a single ID (``B-a``) or a
-    range ``B-a..B-d``. A range stands for **all numbers from a to d inclusive, by number**; the result is
-    in the order written, ranges expanded ascending, duplicates removed (first occurrence wins). Whether the
-    numbers exist, and their order in the context, is resolved later by the database layer. ``B-d`` smaller
-    than ``B-a`` is an error, as is a result larger than ``max_ids``.
+    range ``B-a..B-d``. The result keeps the order written; equal items are removed (first occurrence wins).
+    A range is kept as endpoints and not expanded, so ``max_items`` counts items, not blocks; the limit on
+    resolved blocks is applied by the database layer.
 
     Raises :class:`BlockIdListError` with every bad item in ``errors`` (``(item_text, reason)`` pairs).
     """
     if not isinstance(text, str) or not text.strip():
         raise BlockIdListError(text if isinstance(text, str) else "", [("", "empty value")])
     result = []
-    seen = set()
     errors = []
     for item in text.split(","):
         item = item.strip()
@@ -188,25 +205,16 @@ def parse_id_list(text, max_ids=DEFAULT_MAX_RANGE):
         try:
             if ".." in item:
                 left, _, right = item.partition("..")
-                first, last = decode(left), decode(right)
-                if last < first:
-                    errors.append((item, "range end %s is smaller than range start %s" % (encode(last), encode(first))))
-                    continue
-                if last - first + 1 > max_ids:
-                    errors.append((item, "range has %d IDs, more than the limit %d" % (last - first + 1, max_ids)))
-                    continue
-                numbers = range(first, last + 1)
+                entry = IdRange(decode(left), decode(right))
             else:
-                numbers = (decode(item),)
+                entry = decode(item)
         except InvalidBlockIdError as exc:
             errors.append((item, "%s - %s" % (exc.reason, exc.text) if exc.text != item else exc.reason))
             continue
-        for n in numbers:
-            if n not in seen:
-                seen.add(n)
-                result.append(n)
-        if len(result) > max_ids:
-            errors.append((item, "more than %d IDs in total" % max_ids))
+        if entry not in result:
+            result.append(entry)
+        if len(result) > max_items:
+            errors.append((item, "more than %d items in the list" % max_items))
             break
     if errors:
         raise BlockIdListError(text, errors)

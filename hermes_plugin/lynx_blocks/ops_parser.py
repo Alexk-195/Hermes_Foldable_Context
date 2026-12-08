@@ -5,7 +5,8 @@
 Pure Python, no Hermes imports and no database access: whether a block exists, is protected, how large it is
 and whether tool call/result pairs stay together is checked later (ticket 1014).
 
-Grammar, one op per line (``<ids>`` = block IDs, lists and ranges as in :func:`block_id.parse_id_list`)::
+Grammar, one op per line (``<ids>`` = block IDs, lists and ranges as in :func:`block_id.parse_id_items`; a range stays
+an :class:`block_id.IdRange`, resolved against the context by ticket 1014)::
 
     FLD <ids> <stub>                  fold; stub is required free text
     LOD <ids>                         load; nothing may follow the IDs
@@ -16,7 +17,7 @@ Grammar, one op per line (``<ids>`` = block IDs, lists and ranges as in :func:`b
 Long names ``FOLD LOAD DROP SUMMARIZE`` are case-insensitive aliases of the codes (codes are case-insensitive
 too); the parsed op always carries the canonical code. See ``parse_ops`` for every syntax decision.
 
-Defaults of :class:`OpsLimits`: 50 ops per call, 200 IDs per list/range field, 500 characters for a stub or
+Defaults of :class:`OpsLimits`: 50 ops per call, 200 items (IDs or ranges) per field, 500 characters for a stub or
 focus. A violated limit rejects only that line.
 """
 import re
@@ -45,7 +46,7 @@ class OpsLimits:
     """Configurable limits (defaults: 50 ops per call, 200 IDs per list, 500 characters of stub/focus)."""
 
     max_ops: int = 50
-    max_ids: int = 200
+    max_ids: int = 200  # items (IDs or ranges) per field; the limit on resolved blocks is applied by 1014
     max_text: int = 500
 
 
@@ -54,7 +55,7 @@ DEFAULT_LIMITS = OpsLimits()
 
 @dataclass
 class FoldOp:
-    """``FLD <ids> <stub>``: ``ids`` block numbers in written order, ``text`` the stub."""
+    """``FLD <ids> <stub>``: ``ids`` items (``int`` or ``IdRange``) in written order, ``text`` the stub."""
 
     line_no: int
     raw: str
@@ -142,11 +143,11 @@ def _ids(expr, what, limits):
     if not expr:
         raise _Reject("%s needs block IDs" % what)
     try:
-        return block_id.parse_id_list(expr, max_ids=limits.max_ids)
+        return block_id.parse_id_items(expr, max_items=limits.max_ids)
     except block_id.BlockIdListError as exc:
         parts = []
         for item, reason in exc.errors:
-            if reason.startswith(("range", "more than", "empty item")):
+            if reason.startswith(("more than", "empty item")):
                 parts.append("%s %s%s" % (what, item + ": " if item else "", reason))
             else:
                 parts.append("invalid ID %s (%s)" % (item or "''", _shorten(reason)))
@@ -204,7 +205,7 @@ def _parse_line(line_no, raw, line, limits):
         if "r" not in fields:
             raise _Reject("SUM needs r= (usage: %s)" % usage)
         c, r = fields.get("c", []), fields["r"]
-        both = sorted(set(c) & set(r))
+        both = sorted(set(i for i in c if isinstance(i, int)) & set(i for i in r if isinstance(i, int)))
         if both:
             raise _Reject("c= and r= overlap at %s; background blocks must not be replaced" % block_id.encode(both[0]))
         _check_text(rest, "focus", limits)
@@ -230,7 +231,7 @@ def _parse_line(line_no, raw, line, limits):
     if op == "LOD":
         return LoadOp(line_no, raw, ids=ids)
     u = fields.get("u")
-    if u is not None and len(u) != 1:
+    if u is not None and (len(u) != 1 or not isinstance(u[0], int)):
         raise _Reject("u= takes exactly one block ID")
     return DropOp(line_no, raw, ids=ids, u=u[0] if u else None)
 
@@ -256,12 +257,13 @@ def parse_ops(text, limits=DEFAULT_LIMITS):
     * code and field names are case-insensitive; fields ``c= r= u=`` also as ``context= replace= user=``;
       blanks around ``=`` are allowed (``r = B-a``), the value is one ID expression;
     * blanks after ``,`` and around ``..`` inside an ID expression are allowed, blanks inside one ID are not;
-    * IDs are written as in block_id (``B-`` prefix required); duplicates collapse, order of writing kept;
+    * IDs are written as in block_id (``B-`` prefix required); duplicates collapse, order of writing kept; a range is kept as endpoints (``IdRange``),
+      never expanded, and ``end`` may be smaller than ``start`` (resolution is up to 1014);
     * ``FLD`` needs at least one ID and a non-empty stub; ``SUM`` needs ``r=``, the focus may be empty;
       ``LOD`` and ``DRP`` allow no text after the IDs; ``DRP`` accepts a list or range, ``u=`` is one ID;
     * a field that the op does not take, a duplicate field or an unknown one-letter field is an error; the
       fields come directly after the code (SUM) or after the IDs (DRP) and are not recognised later in text;
-    * ``c=`` and ``r=`` of one SUM must not share a block;
+    * ``c=`` and ``r=`` of one SUM must not name the same single ID (overlap through ranges is checked by 1014);
     * text longer than ``limits.max_text`` and ID lists above ``limits.max_ids`` are rejected, not cut;
     * only the first ``limits.max_ops`` non-empty lines are parsed, one error stands for the rest.
     """

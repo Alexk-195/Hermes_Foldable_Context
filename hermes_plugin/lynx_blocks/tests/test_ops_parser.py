@@ -5,7 +5,7 @@ import random
 import pytest
 
 import block_id
-from block_id import encode
+from block_id import IdRange, encode
 from ops_parser import (DropOp, FoldOp, LineError, LoadOp, OpsLimits, SumOp, format_errors, parse_ops)
 
 A, B, C, D = encode(1), encode(2), encode(3), encode(10)
@@ -35,14 +35,15 @@ def test_fld_single_list_range():
     assert isinstance(r, FoldOp) and (r.code, r.ids, r.text, r.line_no) == ("FLD", [1], "parsed foo.py", 1)
     assert r.raw == "FLD %s parsed foo.py" % A
     assert one("FLD %s,%s,%s stub" % (A, C, B)).ids == [1, 3, 2]
-    assert one("FLD %s..%s stub" % (A, D)).ids == list(range(1, 11))
-    assert one("FLD %s, %s .. %s ,%s stub" % (A, B, C, D)).ids == [1, 2, 3, 10]
+    assert one("FLD %s..%s stub" % (A, D)).ids == [IdRange(1, 10)]
+    assert one("FLD %s, %s .. %s ,%s stub" % (A, B, C, D)).ids == [1, IdRange(2, 3), 10]
+    assert one("FLD %s..%s stub" % (D, A)).ids == [IdRange(10, 1)]  # direction is checked against the context later
 
 
 def test_lod_single_list_range():
     assert one("LOD %s" % A) == LoadOp(1, "LOD " + A, [1])
     assert one("LOD %s,%s" % (A, C)).ids == [1, 3]
-    assert one("LOD %s..%s,%s" % (B, C, D)).ids == [2, 3, 10]
+    assert one("LOD %s..%s,%s" % (B, C, D)).ids == [IdRange(2, 3), 10]
 
 
 def test_drp_plain_and_with_user():
@@ -50,14 +51,14 @@ def test_drp_plain_and_with_user():
     assert isinstance(r, DropOp) and r.ids == [1] and r.u is None
     r = one("DRP %s u=%s" % (A, D))
     assert r.ids == [1] and r.u == 10
-    assert one("DRP %s..%s" % (A, C)).ids == [1, 2, 3]
+    assert one("DRP %s..%s" % (A, C)).ids == [IdRange(1, 3)]
 
 
 def test_sum_variants():
     r = one("SUM r=%s keep file names" % A)
     assert isinstance(r, SumOp) and r.r == [1] and r.c == [] and r.text == "keep file names"
     r = one("SUM c=%s,%s r=%s..%s focus text" % (A, B, C, D))
-    assert (r.c, r.r, r.text) == ([1, 2], list(range(3, 11)), "focus text")
+    assert (r.c, r.r, r.text) == ([1, 2], [IdRange(3, 10)], "focus text")
     r = one("SUM r=%s c=%s" % (C, A))  # any order, focus optional
     assert (r.c, r.r, r.text) == ([1], [3], "")
 
@@ -110,7 +111,6 @@ def test_one_bad_line_does_not_stop_others():
     ("FLD B-1Y", "needs a stub"),
     ("FLD B-1Y   ", "needs a stub"),
     ("FLD B-1Y,", "empty item"),
-    ("FLD %s..%s stub" % (B, A), "smaller"),
     ("FLD 12 stub", "no prefix"),
     ("FLD r=B-1Y stub", "does not take r="),
     ("LOD B-1Y u=B-2W", "does not take u="),
@@ -130,7 +130,8 @@ def test_one_bad_line_does_not_stop_others():
     ("SUM r=B-1Y r=B-2W", "duplicate field r="),
     ("SUM u=B-1Y r=B-2W", "does not take u="),
     ("SUM x=B-1Y r=B-2W", "unknown field x="),
-    ("SUM c=%s,%s r=%s..%s" % (A, B, B, C), "overlap"),
+    ("SUM c=%s,%s r=%s,%s" % (A, B, B, C), "overlap"),
+    ("DRP B-1Y u=%s..%s" % (A, B), "exactly one"),
     ("SUM r=B-1Y..B-1Y1", "invalid ID"),
     ("SUM r=%s x=y" % A, "unknown field x="),
 ])
@@ -152,9 +153,9 @@ def test_limits():
     res = parse_ops("LOD %s\nLOD %s\nLOD %s\nLOD %s" % (A, A, A, A), lim)
     assert [type(r) for r in res] == [LoadOp, LoadOp, LineError]
     assert "too many ops, limit 2" in res[2].message and res[2].line_no == 3
-    err("LOD %s..%s" % (A, D), "limit 3", limits=lim)
+    assert one("LOD %s..%s" % (A, D), limits=lim).ids == [IdRange(1, 10)]  # a range is one item
     err("LOD %s,%s,%s,%s" % (A, B, C, D), "more than 3", limits=lim)
-    err("SUM r=%s..%s" % (A, D), "r=", limits=lim)
+    err("SUM r=%s,%s,%s,%s" % (A, B, C, D), "more than 3 items", limits=lim)
     err("FLD %s %s" % (A, "x" * 11), "stub has 11 characters, limit 10", limits=lim)
     err("SUM r=%s %s" % (A, "x" * 11), "focus has 11 characters", limits=lim)
     assert isinstance(one("FLD %s %s" % (A, "x" * 10), limits=lim), FoldOp)
@@ -162,14 +163,14 @@ def test_limits():
     d = OpsLimits()
     assert (d.max_ops, d.max_ids, d.max_text) == (50, 200, 500)
     assert isinstance(one("FLD %s..%s stub" % (A, encode(200))), FoldOp)
-    err("LOD %s..%s" % (A, encode(201)), "limit 200")
+    err("LOD " + ",".join(encode(i) for i in range(1, 202)), "more than 200")
     err("FLD %s %s" % (A, "x" * 501), "limit 500")
     assert len(parse_ops("\n".join("LOD " + A for _ in range(50)))) == 50
     assert isinstance(parse_ops("\n".join("LOD " + A for _ in range(51)))[-1], LineError)
 
 
-def test_huge_range_does_not_expand():
-    err("LOD B-00..%s" % encode(block_id.MAX_ID), "limit")
+def test_huge_range_is_not_expanded():
+    assert one("LOD B-00..%s" % encode(block_id.MAX_ID)).ids == [IdRange(0, block_id.MAX_ID)]
 
 
 def test_non_string_input():

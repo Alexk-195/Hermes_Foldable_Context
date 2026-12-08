@@ -141,7 +141,7 @@ short and allow ranges (`..`) wherever several blocks are named.
   every source can be brought back with LOAD.
 - The replaced blocks get state `summarized` with a pointer to the summary block; their block files stay
   unchanged. No stubs for them, otherwise nothing is saved.
-- Executed synchronously inside the `context_ops` call, like every other op. If the LLM call fails or the
+- Executed synchronously inside the `context_ops` call, like every other op; the summariser call itself runs before the database write transaction (no write lock during the LLM call, see 1014). If the LLM call fails or the
   summary is not shorter than its sources, the op is rejected and nothing changes.
 - Rules: `r` must not contain protected blocks; a tool call and its result are replaced together or not
   at all; `c` may contain protected blocks (read only). Model: the main model by default, configurable; its
@@ -251,7 +251,7 @@ A tool call and its tool result are folded together, never split (strict provide
 | Format | plain UTF-8 Markdown, so the folder can later be indexed by lynx_index like any other source |
 | No header | the file holds only the block's content; all metadata (kind, session, role, `message_uid`, creating op, sources) is in the database, so nothing is stored twice |
 | Immutable | written once (temp file + `fsync` + rename), then read-only (`chmod 444`); a fold or summary never edits a file, it creates a new block |
-| Order of writes | file first, then the database transaction; if the transaction fails, the orphan file stays and is logged; its ID is never reused (AUTOINCREMENT) |
+| Order of writes | (a) the `blocks` row (metadata known up front) is inserted in its own short transaction and committed: this fixes the number for good, because a rolled-back INSERT gives its rowid back (also with AUTOINCREMENT); (b) the file `blocks/<ID>.md` is written (temp + `fsync` + rename, `chmod 444`, never overwriting); (c) one transaction writes size/hash (`block_files`), state, edges, frontier and `ops` rows. A row without file (crash between a and b) is reported as broken and never reused; a number whose op was rejected is marked `unused` |
 | Dropped blocks | the file stays; only the database marks the block `dropped` |
 | Folder size | flat folder at first; shard into subfolders if it ever slows down (decide when measured) |
 
@@ -259,19 +259,21 @@ A tool call and its tool result are folded together, never split (strict provide
 
 | Table | Columns | Purpose |
 |---|---|---|
-| `blocks` | block ID (AUTOINCREMENT, the ID allocator), session, `message_uid` (leaves only), role (leaves), kind, size, content hash, created at, creating op | metadata of the block files: no content |
-| `block_state` | block ID, state, inner node it belongs to, op | state changes per block, append-only |
+| `blocks` | row number `id` (AUTOINCREMENT, the ID allocator; the `B-` ID is computed from it, never stored), session, `message_uid` (leaves only), role (leaves), kind, created at, `pair_of` (tool result: the block of the assistant message with the call) | metadata known when the number is allocated: no content |
+| `block_files` | block ID, size (characters), content hash, creating op | written after the file; one row per finished block. A `blocks` row without it is reserved, `unused` or broken |
+| `block_state` | block ID, state, inner node it belongs to, op | state changes per block, append-only; the newest row is the current state |
 | `edges` | from, to, kind, position among siblings, op | every reference between blocks; never updated or deleted |
 | `frontier` | session, op, position, block ID | the ordered list of rendered nodes, versioned per op |
-| `ops` | op ID, session, turn, raw DSL line, parsed op, author, result, reason, fill level before, fill level after | every operation, also rejected ones |
-| `usage` | session, API call, `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size | per API call metrics |
+| `ops` | op ID, session, turn, op code, raw DSL line, parsed op (JSON: code and IDs only), author, result, reason, fill level before, fill level after, created at | every operation, also rejected ones; the free text (stub, focus) is only in the raw line |
+| `usage` | session, API call, `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size, created at | per API call metrics |
 
 | Column | Values |
 |---|---|
 | `blocks.kind` | `leaf`, `fold`, `summary`, `loaded` |
-| `block_state.state` | `visible`, `folded`, `summarized`, `dropped` |
-| `ops.author` | `main_llm`, `emergency_compress` |
+| `block_state.state` | `visible`, `folded`, `summarized`, `dropped`, `unused` (number reserved for a new node, never used: rejected op or failed call) |
+| `ops.author` | `main_llm`, `emergency_compress`, `engine` (leaf registration) |
 | `ops.result` | `applied`, `rejected` |
+| `ops.code` | `FLD`, `LOD`, `DRP`, `SUM`, `REG` (leaves registered, appended to the frontier), `ERR` (line the parser rejected) |
 
 | Edge kind | From | To | Created by |
 |---|---|---|---|

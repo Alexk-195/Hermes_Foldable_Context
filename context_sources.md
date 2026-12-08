@@ -8,13 +8,19 @@ file:./context.py:Script for printing context of the project for AI coding agent
 folder:./hermes_plugin:# Hermes Agent plugin sources (lynx_blocks context engine, ticket 1010)
 folder:./hermes_plugin/lynx_blocks:# lynx_blocks: Hermes context engine plugin with block IDs and the context_ops tool
 file:./hermes_plugin/lynx_blocks/__init__.py:Hermes plugin entry: register(ctx) registers the lynx_blocks context engine
-file:./hermes_plugin/lynx_blocks/block_id.py:Block ID codec: B- prefix, Crockford Base32, Luhn mod 32 check character; parsing of ID lists and ranges
+file:./hermes_plugin/lynx_blocks/block_id.py:Block ID codec: B- prefix, Crockford Base32, Luhn mod 32 check character; parsing of ID lists with ranges kept as endpoints
 file:./hermes_plugin/lynx_blocks/engine.py:Minimal LynxBlocksEngine: a ContextEngine that delegates everything to the base defaults (skeleton of ticket 1011)
+file:./hermes_plugin/lynx_blocks/ops_parser.py:Parser and syntax validation of the context_ops DSL string: FLD LOD DRP SUM lines to parsed ops or line errors
 file:./hermes_plugin/lynx_blocks/plugin.yaml:
 folder:./hermes_plugin/lynx_blocks/tests:# pytest tests for the pure-logic modules of lynx_blocks (no Hermes imports, temporary LYNX_BLOCKS_DB)
 file:./hermes_plugin/lynx_blocks/tests/conftest.py:pytest setup for lynx_blocks: temporary LYNX_BLOCKS_DB per test, package dir on sys.path
 file:./hermes_plugin/lynx_blocks/tests/test_block_id.py:Tests of block_id: Java test vectors of lynx_index, round trips, typo detection rate, lookalikes, ID lists and ranges
+file:./hermes_plugin/lynx_blocks/tests/test_ops_parser.py:Tests of ops_parser: every op, ids lists ranges, aliases, rejected lines per rule, limits, fuzz never raises
 file:./hermes_plugin/lynx_blocks/tests/test_test_setup.py:Checks the pytest setup itself: tests get a temporary LYNX_BLOCKS_DB, never the machine-wide database
+file:./hermes_plugin/lynx_blocks/tests/test_tree_ops.py:Tests of tree_ops: FLD LOD DRP SUM applied and rejected, group folds, ranges in frontier order, protection, tool pairs, size limits, tree walk, frontier history
+file:./hermes_plugin/lynx_blocks/tests/test_tree_store.py:Tests of tree_store: schema, WAL, block files, append-only guarantees, no content in the database, parallel threads and processes, broken blocks
+file:./hermes_plugin/lynx_blocks/tree_ops.py:Semantics of the context_ops ops on the knowledge tree: apply_ops runs FLD LOD DRP SUM in one transaction with per-op validation and results
+file:./hermes_plugin/lynx_blocks/tree_store.py:Knowledge tree storage: machine-wide SQLite database plus read-only block files, leaf registration, frontier rendering, tree walks
 file:./pytest.ini:
 folder:./scripts:# Various scripts related to the project
 file:./scripts/build_context.py:Basic functionality for building context. Classes Context and FileDirInfo

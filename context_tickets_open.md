@@ -6,8 +6,6 @@ file:./tickets/open/1000_ticket_result.md:# Ticket 1000 Result
 file:./tickets/open/1000_ticket_review.md:# Review of ticket 1000 (idea) and 1010 (implementation plan)
 file:./tickets/open/1010_ticket.md:# Ticket 1010: Hermes Agent plugin `lynx_blocks`: block-based context editing with `context_ops`
 file:./tickets/open/1010_ticket_result.md:# Ticket 1010 Result
-file:./tickets/open/1013_ticket.md:# Ticket 1013: context_ops DSL: parser and validation
-file:./tickets/open/1013_ticket_result.md:# Ticket 1013 Result
 file:./tickets/open/1014_ticket.md:# Ticket 1014: Knowledge tree database and op semantics
 file:./tickets/open/1014_ticket_result.md:# Ticket 1014 Result
 file:./tickets/open/1015_ticket.md:# Ticket 1015: Context engine: rendering, context_ops tool, protection rules, usage log

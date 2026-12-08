@@ -26,14 +26,14 @@ point 6.
 - Queries: render the frontier, walk a node down to its leaves, rebuild the frontier of any past op, fill level.
 
 ## Acceptance Criteria
-- [ ] Tests for every op, applied and rejected, including group folds and LOD of inner nodes and originals
-- [ ] Test: no code path deletes or rewrites history rows or block files (e.g. a trigger, a check over all
+- [x] Tests for every op, applied and rejected, including group folds and LOD of inner nodes and originals
+- [x] Test: no code path deletes or rewrites history rows or block files (e.g. a trigger, a check over all
       statements, read-only files)
-- [ ] Test: the database contains no block content and the files contain only content
-- [ ] Test: every inner node walks down to its original leaves; every past frontier can be rebuilt
-- [ ] Test: two connections writing in parallel (WAL) do not fail with `database is locked`
-- [ ] Test: two processes allocating blocks in parallel never get the same ID
-- [ ] No import from Hermes
+- [x] Test: the database contains no block content and the files contain only content
+- [x] Test: every inner node walks down to its original leaves; every past frontier can be rebuilt
+- [x] Test: two connections writing in parallel (WAL) do not fail with `database is locked`
+- [x] Test: two processes allocating blocks in parallel never get the same ID
+- [x] No import from Hermes
 
 ## Related Tickets
 - Blocks: 1015

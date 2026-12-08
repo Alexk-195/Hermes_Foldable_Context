@@ -17,4 +17,6 @@ file:./tickets/done/1011_ticket.md:# Ticket 1011: Plugin skeleton, dev HERMES_HO
 file:./tickets/done/1011_ticket_result.md:# Ticket 1011 Result
 file:./tickets/done/1012_ticket.md:# Ticket 1012: Block ID codec: B- prefix, Crockford Base32, Luhn mod 32
 file:./tickets/done/1012_ticket_result.md:# Ticket 1012 Result
+file:./tickets/done/1013_ticket.md:# Ticket 1013: context_ops DSL: parser and validation
+file:./tickets/done/1013_ticket_result.md:# Ticket 1013 Result
 

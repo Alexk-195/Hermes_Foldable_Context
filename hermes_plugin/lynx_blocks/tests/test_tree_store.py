@@ -1,0 +1,215 @@
+# @file_purpose Tests of tree_store: schema, WAL, block files, append-only guarantees, no content in the database, parallel threads and processes, broken blocks
+# @keywords test_tree_store pytest Store register_leaves find_broken reserve mark_unused append-only trigger WAL busy_timeout parallel processes unique block ID read-only file no content in database
+import os
+import re
+import sqlite3
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+import block_id
+import tree_ops
+import tree_store
+from ops_parser import parse_ops
+from tree_store import Leaf, Store, StoreError
+
+PKG = Path(__file__).resolve().parent.parent
+SECRET = "SECRETCONTENT-xyzzy-"
+
+
+def make_store(lynx_blocks_db):
+    return Store()
+
+
+def test_open_uses_env_path_and_wal(lynx_blocks_db):
+    s = Store()
+    assert s.db_path == lynx_blocks_db and s.blocks_dir == lynx_blocks_db.parent / "blocks"
+    assert s.blocks_dir.is_dir()
+    assert s.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert s.conn.execute("PRAGMA busy_timeout").fetchone()[0] == tree_store.BUSY_TIMEOUT_MS
+    Store().close()  # opening twice is fine
+    assert tree_store.db_path_from_env() == lynx_blocks_db
+
+
+def test_default_path(monkeypatch):
+    monkeypatch.delenv("LYNX_BLOCKS_DB")
+    assert str(tree_store.db_path_from_env()).endswith(".local/share/lynx_blocks/lynx_blocks.db")
+
+
+def test_register_leaves_files_and_ids(lynx_blocks_db):
+    s = Store()
+    a = s.register_leaf("S", "user", SECRET + "one", "uid-1")
+    b, c = s.register_leaves("S", [Leaf("assistant", SECRET + "call", "uid-2"),
+                                   Leaf("tool", SECRET + "result", "uid-3", pair_uid="uid-2")])
+    assert (a, b, c) == (1, 2, 3)
+    assert s.register_leaf("S", "user", "ignored", "uid-1") == a  # idempotent per message_uid
+    assert s.frontier("S") == [1, 2, 3]
+    f = s.block_path(a)
+    assert f.name == block_id.encode(1) + ".md" and f.read_text() == SECRET + "one"
+    assert stat.S_IMODE(f.stat().st_mode) == 0o444
+    assert s.pair_group(b) == {b, c} == s.pair_group(c)
+    assert s.pair_group(a) == {a}
+    info = s.info(c)
+    assert (info["kind"], info["role"], info["state"], info["pair_of"], info["size"]) == ("leaf", "tool", "visible", b, len(SECRET + "result"))
+    assert s.info(99) is None
+    r = s.render("S")
+    assert [x.text for x in r] == ["[%s] %s" % (block_id.encode(i), SECRET + t) for i, t in ((1, "one"), (2, "call"), (3, "result"))]
+    assert s.fill_chars("S") == sum(len(x.text) for x in r)
+    assert not list(s.blocks_dir.glob("*.tmp*"))
+    assert s.find_broken() == []
+    assert s.op_log("S")[0]["code"] == "REG"
+
+
+def test_database_has_no_content_and_files_only_content(lynx_blocks_db):
+    s = Store()
+    s.register_leaves("S", [Leaf("user", SECRET + str(i), "u%d" % i) for i in range(6)])
+    tree_ops.apply_ops(s, "S", parse_ops("FLD B-1Y..B-3T short stub\nLOD B-1Y"))
+    s.log_usage("S", 1, 10, 5, 5, 100)
+    conn = sqlite3.connect(str(lynx_blocks_db))
+    for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        for row in conn.execute("SELECT * FROM %s" % table):
+            assert not any(isinstance(v, str) and SECRET in v for v in row), (table, row)
+    conn.close()
+    # (the stub text of an FLD line is part of the op log ``ops.raw``, which ticket 1010 requires; it is not content)
+    for p in lynx_blocks_db.parent.glob("lynx_blocks.db*"):  # raw bytes, WAL file included
+        assert SECRET.encode() not in p.read_bytes()
+    files = sorted(s.blocks_dir.glob("*.md"))
+    assert len(files) == 8  # 6 leaves, fold, loaded
+    assert files[0].read_text().startswith(SECRET)
+    for f in files:  # content only: leaf files are exactly the message text, no header
+        if f.stem in (block_id.encode(i) for i in range(1, 7)):
+            assert f.read_text() == SECRET + str(block_id.decode(f.stem) - 1)
+
+
+@pytest.mark.parametrize("table", tree_store.TABLES)
+def test_triggers_forbid_update_and_delete(lynx_blocks_db, table):
+    s = Store()
+    s.register_leaf("S", "user", "x", "u1")
+    tree_ops.apply_ops(s, "S", parse_ops("FLD B-1Y stub"))
+    s.log_usage("S", 1, 1, 1, 1, 1)
+    for sql in ("UPDATE %s SET rowid = rowid + 1000" % table, "DELETE FROM %s" % table):
+        with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+            s.conn.execute(sql)
+
+
+def test_no_code_deletes_or_rewrites():
+    for name in ("tree_store.py", "tree_ops.py"):
+        src = (PKG / name).read_text()
+        assert not re.search(r"\bDELETE\s+FROM\b", src, re.I), name
+        assert not re.search(r"\bUPDATE\s+\w+\s+SET\b", src, re.I), name
+        assert not re.search(r"os\.(remove|unlink|replace)|shutil|rmtree|\.unlink\(|write_text|write_bytes", src), name
+        assert not re.search(r"open\([^)]*[\"']w", src), name
+
+
+def test_files_never_change(lynx_blocks_db):
+    s = Store()
+    s.register_leaves("S", [Leaf("user", "text %d" % i, "u%d" % i) for i in range(5)])
+    before = {f: (f.read_bytes(), f.stat().st_mtime_ns) for f in s.blocks_dir.glob("*.md")}
+    tree_ops.apply_ops(s, "S", parse_ops("FLD B-1Y..B-3T s\nDRP B-6M\nLOD B-2W"))
+    for f, (data, mtime) in before.items():
+        assert (f.read_bytes(), f.stat().st_mtime_ns) == (data, mtime)
+        assert stat.S_IMODE(f.stat().st_mode) == 0o444
+    with pytest.raises(StoreError):
+        s.write_file(1, b"again")  # never overwrites
+    assert s.block_path(1).read_text() == "text 0"
+
+
+def test_parallel_writers_threads(lynx_blocks_db):
+    Store().close()
+    errors, results = [], []
+
+    def work(n):
+        try:
+            s = Store()
+            for i in range(15):
+                results.append(s.register_leaf("T%d" % n, "user", "m%d-%d" % (n, i), "uid-%d-%d" % (n, i)))
+            tree_ops.apply_ops(s, "T%d" % n, parse_ops("LOD %s" % block_id.encode(results[0])))
+        except Exception as exc:  # e.g. database is locked
+            errors.append(repr(exc))
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(results) == 120 and len(set(results)) == 120
+    assert Store().find_broken() == []
+
+
+CHILD = """
+import sys
+sys.path.insert(0, %r)
+from tree_store import Store
+n = sys.argv[1]
+s = Store()
+ids = [s.register_leaf("P" + n, "user", "m", "uid-%%s-%%d" %% (n, i)) for i in range(25)]
+print(" ".join(map(str, ids)))
+"""
+
+
+def test_parallel_processes_get_distinct_ids(lynx_blocks_db):
+    Store().close()
+    procs = [subprocess.Popen([sys.executable, "-c", CHILD % str(PKG), str(n)], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, env=dict(os.environ)) for n in range(4)]
+    ids = []
+    for p in procs:
+        out, err = p.communicate(timeout=120)
+        assert p.returncode == 0, err
+        ids += [int(x) for x in out.split()]
+    assert len(ids) == 100 and len(set(ids)) == 100
+    s = Store()
+    assert s.conn.execute("SELECT COUNT(*) FROM blocks").fetchone()[0] == 100
+    assert len({block_id.encode(i) for i in ids}) == 100
+    assert len(list(s.blocks_dir.glob("*.md"))) == 100
+
+
+def test_reserved_but_unfinished_block_is_reported_broken_and_never_reused(lynx_blocks_db):
+    s = Store()
+    s.register_leaf("S", "user", "a", "u1")
+    (n, _), = s.reserve("S", [("leaf", "user", "u2", None)])  # crash between step a and the file
+    assert s.info(n) is None  # not a block yet
+    assert s.find_broken() == [n]
+    assert s.register_leaf("S", "user", "b", "u3") == n + 1  # number is not reused
+    s.mark_unused([n])
+    assert s.find_broken() == []
+    s.block_path(1).chmod(0o644)
+    s.block_path(1).unlink()  # a file lost behind our back
+    assert s.find_broken() == [1]
+
+
+def test_failed_call_marks_numbers_unused_and_rolls_back(lynx_blocks_db):
+    s = Store()
+    s.register_leaves("S", [Leaf("user", "t%d" % i, "u%d" % i) for i in range(3)])
+    before_ops = len(s.op_log("S"))
+    in_the_way = s.block_path(5)  # next call reserves 4 (fold), 5 (loaded) ...
+    in_the_way.write_text("orphan from a crash")
+    with pytest.raises(StoreError):
+        tree_ops.apply_ops(s, "S", parse_ops("FLD B-1Y,B-2W stub\nLOD B-1Y"))
+    assert s.frontier("S") == [1, 2, 3] and len(s.op_log("S")) == before_ops
+    assert s.find_broken() == []  # 4 and 5 are marked unused, not broken
+    assert in_the_way.read_text() == "orphan from a crash"  # never overwritten
+    res = tree_ops.apply_ops(s, "S", parse_ops("FLD B-1Y,B-2W stub"))
+    assert res[0].status == "applied" and res[0].new_block == 6  # fresh numbers
+
+
+def test_reserve_commits_before_file_is_written(lynx_blocks_db, monkeypatch):
+    """Step order a, b, c: when the file is written the row is committed and visible to another connection."""
+    s = Store()
+    seen = []
+    orig = Store.write_file
+
+    def spy(self, bid, data):
+        other = sqlite3.connect(str(lynx_blocks_db))
+        seen.append(other.execute("SELECT COUNT(*) FROM blocks WHERE id = ?", (bid,)).fetchone()[0])
+        seen.append(other.execute("SELECT COUNT(*) FROM block_files WHERE block_id = ?", (bid,)).fetchone()[0])
+        other.close()
+        orig(self, bid, data)
+
+    monkeypatch.setattr(Store, "write_file", spy)
+    s.register_leaf("S", "user", "x", "u1")
+    assert seen == [1, 0]  # row committed, block_files row (step c) not yet
