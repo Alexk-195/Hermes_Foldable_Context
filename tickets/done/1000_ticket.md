@@ -17,10 +17,10 @@ Open questions to answer during exploration:
 Reference material: the `Lynx_Search_Agents` MCP server (`source_list` shows 23 open-source agent projects, e.g. Cline, OpenCode, Codex, Goose, OpenHands) can be searched for how existing agents build and compact their context.
 
 ## Acceptance Criteria
-- [ ] Short written design of the hint format and the apply step, with at least two candidate encodings compared on token cost and parse safety
+- [x] Short written design of the hint format and the apply step, with at least two candidate encodings compared on token cost and parse safety
 - [x] Survey of how at least 3 open-source agents in the Lynx index manage or compact context, summarized in the result file
-- [ ] Minimal prototype: a loop where a model response carries hints that modify a context object, with a test showing an applied and a rejected hint
-- [ ] Decision recorded in the result file: continue, change direction, or stop
+- [x] Minimal prototype: a loop where a model response carries hints that modify a context object, with a test showing an applied and a rejected hint
+- [x] Decision recorded in the result file: continue, change direction, or stop
 
 ## Notes
 This is an exploration ticket. Its outcome is a decision and a prototype, not a finished feature. Split into sub-tickets (1001, 1002, ...) once the hint format is chosen.
