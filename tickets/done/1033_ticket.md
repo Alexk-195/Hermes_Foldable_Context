@@ -20,6 +20,6 @@ rowid), so two DBs can produce the same `B-` ID and collide on the same file.
   the old folder untouched; second open does not copy again.
 
 ## Acceptance Criteria
-- [ ] One helper for the directory, used everywhere
-- [ ] Migration copies, never moves or deletes
-- [ ] Tests green in both suites
+- [x] One helper for the directory, used everywhere
+- [x] Migration copies, never moves or deletes
+- [x] Tests green in both suites
