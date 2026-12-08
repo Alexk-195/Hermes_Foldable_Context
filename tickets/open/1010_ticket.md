@@ -206,8 +206,15 @@ A tool call and its tool result are folded together, never split (strict provide
    `DELETE`:
    - `blocks`: the tree nodes: block ID, session, `message_uid` (leaves only), kind (`leaf`, `fold`,
      `summary`, `loaded`), content hash, created at, creating op;
-   - `edges`: parent, child, kind (`fold`, `summary`, `context`, `loaded_from`), position among siblings;
-     never updated or deleted;
+   - `edges`: **every reference between blocks**, one row each: from, to, kind, position among siblings, the
+     op that created it; never updated or deleted. Kinds:
+     - `fold`: FLD node -> each folded block;
+     - `summary`: SUM node -> each replaced block (`r=`);
+     - `context`: SUM node -> each block it only read (`c=`);
+     - `loaded_from`: LOD result block -> each block it loaded;
+     - `authorised_by`: DRP of an original -> the user block that asked for it (`u=`).
+     Example: `FLD B-7K3Q..B-2N8P ...` creating `B-5H1R` stores one `fold` edge per block in the range. The
+     source IDs shown in a stub are rendered from these edges, never from text the LLM wrote.
    - `frontier`: per session the ordered list of nodes currently rendered, versioned per op, so every past
      context can be rebuilt;
    - `block_versions`: every content version of a block (original, stub, summary), so nothing is lost;
