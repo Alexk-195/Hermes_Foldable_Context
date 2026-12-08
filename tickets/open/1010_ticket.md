@@ -203,10 +203,25 @@ A tool call and its tool result are folded together, never split (strict provide
    3. never touch the system row, the last real user row or tool pairs;
    4. only if still too big, merge the oldest stubs into one index stub listing their IDs.
 6. **Block and operation database**: SQLite under `$HERMES_HOME/plugins/lynx_blocks/`, append-only, no
-   `DELETE`, WAL mode (the engine and its clones may write from several threads). It must reload in
-   `bind_session_state` / `on_session_start`, because hygiene and subagents build a fresh engine through
-   `clone_for_agent()`. The current context state is derived from the tables, so any past state can be rebuilt.
-   See "Database schema" below.
+   `DELETE`. See "Database schema" below. **The database is the only source of truth; the engine keeps no
+   context state of its own.**
+   - Why: Hermes runs several engine instances on the same session at the same time (main agent, subagents
+     via `clone_for_agent()`, the gateway hygiene agent, `compress()` on a pooled thread) and creates fresh
+     ones after a restart. Hermes' own session rows only hold messages with `message_uid`; block IDs, inner
+     nodes, edges, the frontier and folds made since the last durable commit exist only in our database. State
+     kept in memory would get out of step between instances.
+   - Binding: `bind_session_state` / `on_session_start` only give the instance its session ID. Nothing is
+     rebuilt; every `select_context`, op and `compress()` reads what it needs from the database.
+   - Speed: an instance may keep a read cache of the rendered frontier, keyed by session and the newest op ID.
+     Before each use it checks `MAX(op_id)` for the session (one cheap query) and rebuilds the cache only when
+     another instance has written an op. The cache is an optimisation, never the truth.
+   - Writes: each `context_ops` call is one transaction (all its ops or none, plus their `ops` rows).
+   - Concurrency: WAL mode (`PRAGMA journal_mode=WAL`) so readers do not block the writer and the writer does
+     not block readers, plus a `busy_timeout` so a second writer waits instead of failing with
+     `database is locked`. Hermes uses WAL for its own databases too.
+   - Durable commit to Hermes: our tree does not change on commit; we only record up to which op Hermes'
+     stored rows contain our stubs, and only after Hermes has accepted the `compress()` result (a timed-out
+     pass is discarded by Hermes).
 7. **Provider replay data**: assistant rows can carry `anthropic_content_blocks` or Codex items that are
    resent byte for byte. They must be removed together with folded text, otherwise the fold has no effect.
 
@@ -310,7 +325,7 @@ and context size over the run.
 - Plugin layout (docs `website/docs/developer-guide/context-engine-plugin.md` L281-305, F-2711D): a directory
   `$HERMES_HOME/plugins/<name>/` whose `__init__.py` exports a `ContextEngine` subclass or `register(ctx)`;
   `context.engine: <name>` activates it. Only one engine can be registered. `clone_for_agent()` must be
-  overridden because the engine holds a SQLite connection. Still to check: does the `pre_llm_call` hook of a
+  overridden: the clone opens its own SQLite connection and shares nothing else (no context state in memory). Still to check: does the `pre_llm_call` hook of a
   user plugin also need a `plugins.enabled` entry?
 - Proposed source location in this repo: `hermes_plugin/lynx_blocks/`, linked into the dev `HERMES_HOME`.
   Pure-logic modules (ID codec, DSL parser, fold store) import nothing from Hermes and are tested with pytest
