@@ -71,7 +71,7 @@ sometimes write them; the database stores the canonical code.
 | Code | Op | Syntax | Effect |
 |---|---|---|---|
 | `FLD` | FOLD | `FLD B-x key stub` / `FLD B-a..B-d key stub` / `FLD B-a,B-c,B-f key stub` | store the blocks under `key`, leave one stub `[FLD B-a..B-d -> key] stub` at the position of the first block; the others vanish from the context |
-| `LOD` | LOAD | `LOD key` / `LOD F-...` / `LOD C-...` | insert a stored block, or a Lynx file or chunk, as the tool result |
+| `LOD` | LOAD | `LOD key` / `LOD B-x` / `LOD F-...` / `LOD C-...`, several at once: `LOD key1,B-a..B-d,F-...` | bring back stored content as the tool result: a fold key, the original of a folded, summarized or dropped-stub block by its ID, or a Lynx file or chunk |
 | `DRP` | DROP | `DRP B-x` (stub or summary) / `DRP B-x u=B-y` (original) | remove from the context, no stub. A stub or summary can be dropped freely; its key stays loadable. An original block only with a user block that asks to forget it; then it is not loadable any more. The row always stays in the database, marked `dropped` |
 | `SUM` | SUMMARIZE | `SUM c=B-a,B-b r=B-c..B-f focus text` | separate LLM call writes a summary of the `r` blocks, reading the `c` blocks as background; the summary becomes a new block that replaces the `r` blocks; we append the source list |
 
@@ -82,6 +82,15 @@ sometimes write them; the database stores the canonical code.
   `LOD key` gives back the member stubs (one level), and `LOD` on a member key the originals. So a long session
   can fold its history step by step into fewer and fewer stubs without losing anything.
 - Tool calls and their results are always folded together.
+
+**LOAD in detail:**
+- Accepts a list of references, mixed: fold keys, block IDs (also ranges `B-a..B-d`) and Lynx `F-`/`C-` UIDs.
+- Each reference is validated on its own (check character, exists, not dropped by user request); invalid ones
+  are reported in the result, the valid ones are still loaded.
+- The loaded content arrives as the `context_ops` tool result, each item headed by its source reference
+  (`[LOD B-7K3Q] ...`), so the result is one new block that can be folded again later.
+- A size limit per call (configurable) protects against loading the whole history at once; items over the
+  limit are reported, not loaded.
 
 Example of one `context_ops` argument:
 ```
@@ -239,7 +248,7 @@ and context size over the run.
 
 ## Acceptance Criteria
 - [ ] Plugin loads in Hermes with `context.engine: lynx_blocks`; IDs are rendered from the first request
-- [ ] `context_ops` applies FLD (one and several blocks, group fold), LOD, DRP, SUM immediately; typo and unknown IDs are rejected with distinct
+- [ ] `context_ops` applies FLD (one and several blocks, group fold), LOD (several references), DRP, SUM immediately; typo and unknown IDs are rejected with distinct
       messages; protected blocks cannot be changed
 - [ ] Every block version and every operation (also rejected ones) is in SQLite; DROP keeps the row, marked
       `dropped`; no code path deletes rows (test)
