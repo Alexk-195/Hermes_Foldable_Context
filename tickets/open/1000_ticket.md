@@ -67,8 +67,8 @@ This is an exploration ticket. Its outcome is a decision and a prototype, not a 
 - **Block IDs are unique for the whole computer**: allocated from one machine-wide SQLite database
   (default `~/.local/share/lynx_blocks/lynx_blocks.db`, `LYNX_BLOCKS_DB` overrides), shared by all sessions,
   Hermes profiles and `HERMES_HOME`s.
-- **Block storage**: every block is a read-only Markdown file `blocks/<ID>.md` (with a short front matter);
-  the SQLite database holds only IDs, references and logs. So the blocks can later be indexed with lynx_index
+- **Block storage**: every block is a read-only Markdown file `blocks/<ID>.md` with only its content (no
+  header); the SQLite database holds IDs, metadata, references and logs, no content. So the blocks can later be indexed with lynx_index
   like any other files.
 - **Engine state**: the SQLite database is the only source of truth; engine instances keep no context state.
 - Implementation: ticket 1010 (Hermes plugin `lynx_blocks`), split into 1011-1018.

@@ -249,7 +249,7 @@ A tool call and its tool result are folded together, never split (strict provide
 |---|---|
 | One file per block | `blocks/<block ID>.md`, e.g. `~/.local/share/lynx_blocks/blocks/B-7K3Q.md`; every node kind (leaf, fold stub, summary, LOD result) |
 | Format | plain UTF-8 Markdown, so the folder can later be indexed by lynx_index like any other source |
-| Header | a short front matter with the block's own metadata: `id`, `kind`, `session`, `role` (leaves), `message_uid` (leaves), `created`, `op` (creating op ID), `sources` (child/source IDs, for fold, summary and LOD blocks); then the content |
+| No header | the file holds only the block's content; all metadata (kind, session, role, `message_uid`, creating op, sources) is in the database, so nothing is stored twice |
 | Immutable | written once (temp file + `fsync` + rename), then read-only (`chmod 444`); a fold or summary never edits a file, it creates a new block |
 | Order of writes | file first, then the database transaction; if the transaction fails, the orphan file stays and is logged; its ID is never reused (AUTOINCREMENT) |
 | Dropped blocks | the file stays; only the database marks the block `dropped` |
@@ -259,7 +259,7 @@ A tool call and its tool result are folded together, never split (strict provide
 
 | Table | Columns | Purpose |
 |---|---|---|
-| `blocks` | block ID (AUTOINCREMENT, the ID allocator), session, `message_uid` (leaves only), kind, size, content hash, creating op | index of the block files: no content |
+| `blocks` | block ID (AUTOINCREMENT, the ID allocator), session, `message_uid` (leaves only), role (leaves), kind, size, content hash, created at, creating op | metadata of the block files: no content |
 | `block_state` | block ID, state, inner node it belongs to, op | state changes per block, append-only |
 | `edges` | from, to, kind, position among siblings, op | every reference between blocks; never updated or deleted |
 | `frontier` | session, op, position, block ID | the ordered list of rendered nodes, versioned per op |
@@ -281,8 +281,8 @@ A tool call and its tool result are folded together, never split (strict provide
 | `loaded_from` | LOD result block | each loaded block | `LOD` |
 | `authorised_by` | dropped original | the user block that asked for it (`u=`) | `DRP` |
 
-The database holds no block content: everything a reader needs is in the block files; the database is the
-index of IDs, references and logs. Example: `FLD B-7K3Q..B-2N8P ...` creates node `B-5H1R` and stores one `fold` edge from `B-5H1R` to each block
+The database holds no block content and the block files hold no metadata: the files are the content, the
+database is the index of IDs, metadata, references and logs. Example: `FLD B-7K3Q..B-2N8P ...` creates node `B-5H1R` and stores one `fold` edge from `B-5H1R` to each block
 in the range. The source IDs shown in a stub are rendered from these edges, never from text the LLM wrote.
 
 ## Compaction configuration

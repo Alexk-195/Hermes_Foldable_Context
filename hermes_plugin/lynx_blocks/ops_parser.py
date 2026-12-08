@@ -1,0 +1,294 @@
+# @file_purpose Parser and syntax validation of the context_ops DSL string: FLD LOD DRP SUM lines to parsed ops or line errors
+# @keywords ops_parser parse_ops format_errors OpsLimits FoldOp LoadOp DropOp SumOp LineError context_ops DSL FOLD LOAD DROP SUMMARIZE alias c= r= u= stub focus max_ops
+"""Parser for the ``context_ops`` tool argument (ticket 1013, grammar from ticket 1010 "Operations").
+
+Pure Python, no Hermes imports and no database access: whether a block exists, is protected, how large it is
+and whether tool call/result pairs stay together is checked later (ticket 1014).
+
+Grammar, one op per line (``<ids>`` = block IDs, lists and ranges as in :func:`block_id.parse_id_list`)::
+
+    FLD <ids> <stub>                  fold; stub is required free text
+    LOD <ids>                         load; nothing may follow the IDs
+    DRP <ids>                         drop a stub or summary
+    DRP <ids> u=<id>                  drop an original, u = the user block that asked for it
+    SUM [c=<ids>] r=<ids> [<focus>]   summarize; r required, c optional, focus optional free text
+
+Long names ``FOLD LOAD DROP SUMMARIZE`` are case-insensitive aliases of the codes (codes are case-insensitive
+too); the parsed op always carries the canonical code. See ``parse_ops`` for every syntax decision.
+
+Defaults of :class:`OpsLimits`: 50 ops per call, 200 IDs per list/range field, 500 characters for a stub or
+focus. A violated limit rejects only that line.
+"""
+import re
+from dataclasses import dataclass, field
+from typing import List, Optional, Union
+
+try:
+    from . import block_id
+except ImportError:  # loaded as a top-level module (tests, loading by file path)
+    import block_id
+
+CODES = ("FLD", "LOD", "DRP", "SUM")
+ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SUMMARIZE": "SUM"}
+_FIELD_NAMES = {"c": "c", "context": "c", "r": "r", "replace": "r", "u": "u", "user": "u"}
+_FIELD_RE = re.compile(r"([A-Za-z]+)\s*=\s*")
+_USAGE = {
+    "FLD": "FLD <ids> <stub>",
+    "LOD": "LOD <ids>",
+    "DRP": "DRP <ids> [u=<id>]",
+    "SUM": "SUM [c=<ids>] r=<ids> [focus]",
+}
+
+
+@dataclass(frozen=True)
+class OpsLimits:
+    """Configurable limits (defaults: 50 ops per call, 200 IDs per list, 500 characters of stub/focus)."""
+
+    max_ops: int = 50
+    max_ids: int = 200
+    max_text: int = 500
+
+
+DEFAULT_LIMITS = OpsLimits()
+
+
+@dataclass
+class FoldOp:
+    """``FLD <ids> <stub>``: ``ids`` block numbers in written order, ``text`` the stub."""
+
+    line_no: int
+    raw: str
+    ids: List[int]
+    text: str
+    code: str = field(default="FLD", init=False)
+
+
+@dataclass
+class LoadOp:
+    """``LOD <ids>``."""
+
+    line_no: int
+    raw: str
+    ids: List[int]
+    code: str = field(default="LOD", init=False)
+
+
+@dataclass
+class DropOp:
+    """``DRP <ids> [u=<id>]``: ``u`` is the authorising user block number or None."""
+
+    line_no: int
+    raw: str
+    ids: List[int]
+    u: Optional[int] = None
+    code: str = field(default="DRP", init=False)
+
+
+@dataclass
+class SumOp:
+    """``SUM [c=<ids>] r=<ids> [focus]``: ``c`` (empty if absent) background blocks, ``r`` replaced blocks."""
+
+    line_no: int
+    raw: str
+    r: List[int]
+    c: List[int] = field(default_factory=list)
+    text: str = ""
+    code: str = field(default="SUM", init=False)
+
+
+@dataclass
+class LineError:
+    """A rejected line; ``message`` is short, starts with ``line N:`` and says how to fix it."""
+
+    line_no: int
+    raw: str
+    message: str
+
+
+ParsedOp = Union[FoldOp, LoadOp, DropOp, SumOp]
+Result = Union[ParsedOp, LineError]
+
+
+class _Reject(Exception):
+    """Internal: a line is invalid; the message is the part after ``line N: ``."""
+
+
+def _take_ids(s):
+    """Split a leading ID expression off ``s``; returns ``(expression, rest)``.
+
+    The expression is one blank-free token, extended over blanks that are harmless around ``,`` and ``..``
+    (``B-a, B-b``, ``B-a .. B-d``).
+    """
+    s = s.lstrip()
+    m = re.match(r"\S+", s)
+    if not m:
+        return "", ""
+    expr, pos = m.group(), m.end()
+    while True:
+        m = re.compile(r"\s*(\S+)").match(s, pos)
+        if not m:
+            break
+        tok = m.group(1)
+        if expr.endswith(",") or expr.endswith("..") or tok.startswith(",") or tok.startswith(".."):
+            expr += tok
+            pos = m.end()
+        else:
+            break
+    return expr, s[pos:].strip()
+
+
+def _ids(expr, what, limits):
+    """Parse an ID expression with block_id.parse_id_list; raise _Reject with a compact message."""
+    if not expr:
+        raise _Reject("%s needs block IDs" % what)
+    try:
+        return block_id.parse_id_list(expr, max_ids=limits.max_ids)
+    except block_id.BlockIdListError as exc:
+        parts = []
+        for item, reason in exc.errors:
+            if reason.startswith(("range", "more than", "empty item")):
+                parts.append("%s %s%s" % (what, item + ": " if item else "", reason))
+            else:
+                parts.append("invalid ID %s (%s)" % (item or "''", _shorten(reason)))
+        raise _Reject("; ".join(parts) + " - expected B-<id>, lists with ',' and ranges B-a..B-d") from None
+
+
+def _shorten(reason):
+    """``wrong check character - B-7K3X`` -> ``probable typo, wrong check character``."""
+    reason = reason.split(" - ")[0]
+    if reason in ("wrong check character", "number too large") or reason.startswith("invalid character"):
+        return "probable typo, " + reason
+    return reason
+
+
+def _take_fields(rest, op, allowed, limits):
+    """Parse leading ``x=<ids>`` fields; returns ``(fields dict, rest)``. Raises _Reject."""
+    fields = {}
+    while True:
+        m = _FIELD_RE.match(rest)
+        if not m:
+            break
+        name = m.group(1).lower()
+        key = _FIELD_NAMES.get(name)
+        if key is None:
+            if len(name) == 1:
+                raise _Reject("unknown field %s= (%s uses %s)" % (name, op, _fields_of(allowed)))
+            break  # a longer word with '=' is ordinary free text
+        if key not in allowed:
+            raise _Reject("%s does not take %s= (usage: %s)" % (op, key, _USAGE[op]))
+        if key in fields:
+            raise _Reject("duplicate field %s=" % key)
+        value, rest = _take_ids(rest[m.end():])
+        if not value or _FIELD_RE.match(value):
+            raise _Reject("%s= needs block IDs" % key)
+        fields[key] = _ids(value, key + "=", limits)
+    return fields, rest
+
+
+def _fields_of(allowed):
+    return ", ".join(k + "=" for k in sorted(allowed)) or "no fields"
+
+
+def _parse_line(line_no, raw, line, limits):
+    """Parse one stripped non-empty line into an op; raises _Reject."""
+    parts = line.split(None, 1)
+    word = parts[0].upper()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    op = ALIASES.get(word, word)
+    if op not in CODES:
+        raise _Reject("unknown op %s (use FLD, LOD, DRP or SUM)" % _clip(parts[0], 20))
+    usage = _USAGE[op]
+
+    if op == "SUM":
+        fields, rest = _take_fields(rest, op, {"c", "r"}, limits)
+        if "r" not in fields:
+            raise _Reject("SUM needs r= (usage: %s)" % usage)
+        c, r = fields.get("c", []), fields["r"]
+        both = sorted(set(c) & set(r))
+        if both:
+            raise _Reject("c= and r= overlap at %s; background blocks must not be replaced" % block_id.encode(both[0]))
+        _check_text(rest, "focus", limits)
+        return SumOp(line_no, raw, r=r, c=c, text=rest)
+
+    expr, rest = _take_ids(rest)
+    fm = _FIELD_RE.match(expr)
+    if fm:
+        key = _FIELD_NAMES.get(fm.group(1).lower())
+        if key and key not in ({"u"} if op == "DRP" else set()):
+            raise _Reject("%s does not take %s= (usage: %s)" % (op, key, usage))
+        raise _Reject("%s needs block IDs first (usage: %s)" % (op, usage))
+    ids = _ids(expr, op, limits)
+    allowed = {"u"} if op == "DRP" else set()
+    fields, rest = _take_fields(rest, op, allowed, limits)
+    if op == "FLD":
+        if not rest:
+            raise _Reject("FLD needs a stub text after the IDs (usage: %s)" % usage)
+        _check_text(rest, "stub", limits)
+        return FoldOp(line_no, raw, ids=ids, text=rest)
+    if rest:
+        raise _Reject("unexpected text '%s' after the IDs (usage: %s)" % (_clip(rest, 30), usage))
+    if op == "LOD":
+        return LoadOp(line_no, raw, ids=ids)
+    u = fields.get("u")
+    if u is not None and len(u) != 1:
+        raise _Reject("u= takes exactly one block ID")
+    return DropOp(line_no, raw, ids=ids, u=u[0] if u else None)
+
+
+def _check_text(text, what, limits):
+    if len(text) > limits.max_text:
+        raise _Reject("%s has %d characters, limit %d; shorten it" % (what, len(text), limits.max_text))
+
+
+def _clip(text, n):
+    return text if len(text) <= n else text[:n] + "..."
+
+
+def parse_ops(text, limits=DEFAULT_LIMITS):
+    """Parse a ``context_ops`` string into one result per non-empty line, in order; never raises.
+
+    Each result is a :class:`FoldOp`, :class:`LoadOp`, :class:`DropOp`, :class:`SumOp` or a
+    :class:`LineError`; ``line_no`` is 1-based over all lines, empty ones included. One bad line does not
+    stop the others. Syntax decisions:
+
+    * lines are split like ``str.splitlines``; blank lines, surrounding blanks and lines starting with
+      three backticks (code fences models add) are ignored;
+    * code and field names are case-insensitive; fields ``c= r= u=`` also as ``context= replace= user=``;
+      blanks around ``=`` are allowed (``r = B-a``), the value is one ID expression;
+    * blanks after ``,`` and around ``..`` inside an ID expression are allowed, blanks inside one ID are not;
+    * IDs are written as in block_id (``B-`` prefix required); duplicates collapse, order of writing kept;
+    * ``FLD`` needs at least one ID and a non-empty stub; ``SUM`` needs ``r=``, the focus may be empty;
+      ``LOD`` and ``DRP`` allow no text after the IDs; ``DRP`` accepts a list or range, ``u=`` is one ID;
+    * a field that the op does not take, a duplicate field or an unknown one-letter field is an error; the
+      fields come directly after the code (SUM) or after the IDs (DRP) and are not recognised later in text;
+    * ``c=`` and ``r=`` of one SUM must not share a block;
+    * text longer than ``limits.max_text`` and ID lists above ``limits.max_ids`` are rejected, not cut;
+    * only the first ``limits.max_ops`` non-empty lines are parsed, one error stands for the rest.
+    """
+    if not isinstance(text, str):
+        return [LineError(0, "", "line 0: context_ops must be a string with one op per line")]
+    limits = limits if isinstance(limits, OpsLimits) else DEFAULT_LIMITS
+    results = []  # type: List[Result]
+    count = 0
+    for line_no, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("```"):
+            continue
+        count += 1
+        if count > limits.max_ops:
+            results.append(LineError(line_no, raw, "line %d: too many ops, limit %d per call; "
+                                                   "send this and the following lines in another call"
+                                     % (line_no, limits.max_ops)))
+            break
+        try:
+            results.append(_parse_line(line_no, raw, line, limits))
+        except _Reject as exc:
+            results.append(LineError(line_no, raw, "line %d: %s" % (line_no, exc)))
+        except Exception as exc:  # defensive: the parser must never raise
+            results.append(LineError(line_no, raw, "line %d: cannot parse (%s)" % (line_no, type(exc).__name__)))
+    return results
+
+
+def format_errors(results):
+    """Compact tool-result text for all :class:`LineError` entries (one per line); empty string if none."""
+    return "\n".join(r.message for r in results if isinstance(r, LineError))
