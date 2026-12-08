@@ -202,32 +202,43 @@ A tool call and its tool result are folded together, never split (strict provide
    2. fold the oldest unprotected blocks to stubs (ID kept, original stored);
    3. never touch the system row, the last real user row or tool pairs;
    4. only if still too big, merge the oldest stubs into one index stub listing their IDs.
-6. **Block and operation database** (SQLite under `$HERMES_HOME/plugins/lynx_blocks/`), append-only, no
-   `DELETE`:
-   - `blocks`: the tree nodes: block ID, session, `message_uid` (leaves only), kind (`leaf`, `fold`,
-     `summary`, `loaded`), content hash, created at, creating op;
-   - `edges`: **every reference between blocks**, one row each: from, to, kind, position among siblings, the
-     op that created it; never updated or deleted. Kinds:
-     - `fold`: FLD node -> each folded block;
-     - `summary`: SUM node -> each replaced block (`r=`);
-     - `context`: SUM node -> each block it only read (`c=`);
-     - `loaded_from`: LOD result block -> each block it loaded;
-     - `authorised_by`: DRP of an original -> the user block that asked for it (`u=`).
-     Example: `FLD B-7K3Q..B-2N8P ...` creating `B-5H1R` stores one `fold` edge per block in the range. The
-     source IDs shown in a stub are rendered from these edges, never from text the LLM wrote.
-   - `frontier`: per session the ordered list of nodes currently rendered, versioned per op, so every past
-     context can be rebuilt;
-   - `block_versions`: every content version of a block (original, stub, summary), so nothing is lost;
-   - `block_state`: current state per block (`visible`, `folded`, `summarized`, `dropped`) with the op that set
-     it, and for folded blocks the inner node they belong to;
-   - `ops`: every operation in order: raw DSL line, parsed op, author (main LLM or emergency
-     `compress()`), turn, result (`applied` / `rejected` + reason), fill level before and after;
-   - `usage`: per API call `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size.
-   The current context state is derived from these tables, so any past state can be rebuilt. It must reload in
+6. **Block and operation database**: SQLite under `$HERMES_HOME/plugins/lynx_blocks/`, append-only, no
+   `DELETE`, WAL mode (the engine and its clones may write from several threads). It must reload in
    `bind_session_state` / `on_session_start`, because hygiene and subagents build a fresh engine through
-   `clone_for_agent()`. Use WAL mode; the engine and its clones may write from several threads.
+   `clone_for_agent()`. The current context state is derived from the tables, so any past state can be rebuilt.
+   See "Database schema" below.
 7. **Provider replay data**: assistant rows can carry `anthropic_content_blocks` or Codex items that are
    resent byte for byte. They must be removed together with folded text, otherwise the fold has no effect.
+
+## Database schema
+
+| Table | Columns | Purpose |
+|---|---|---|
+| `blocks` | block ID, session, `message_uid` (leaves only), kind, content hash, created at, creating op | the tree nodes |
+| `block_versions` | block ID, version, content, op | every content version (original, stub, summary); nothing is lost |
+| `block_state` | block ID, state, inner node it belongs to, op | current state per block |
+| `edges` | from, to, kind, position among siblings, op | every reference between blocks; never updated or deleted |
+| `frontier` | session, op, position, block ID | the ordered list of rendered nodes, versioned per op |
+| `ops` | op ID, session, turn, raw DSL line, parsed op, author, result, reason, fill level before, fill level after | every operation, also rejected ones |
+| `usage` | session, API call, `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size | per API call metrics |
+
+| Column | Values |
+|---|---|
+| `blocks.kind` | `leaf`, `fold`, `summary`, `loaded` |
+| `block_state.state` | `visible`, `folded`, `summarized`, `dropped` |
+| `ops.author` | `main_llm`, `emergency_compress` |
+| `ops.result` | `applied`, `rejected` |
+
+| Edge kind | From | To | Created by |
+|---|---|---|---|
+| `fold` | new FLD node | each folded block | `FLD` |
+| `summary` | SUM node | each replaced block (`r=`) | `SUM` |
+| `context` | SUM node | each block it only read (`c=`) | `SUM` |
+| `loaded_from` | LOD result block | each loaded block | `LOD` |
+| `authorised_by` | dropped original | the user block that asked for it (`u=`) | `DRP` |
+
+Example: `FLD B-7K3Q..B-2N8P ...` creates node `B-5H1R` and stores one `fold` edge from `B-5H1R` to each block
+in the range. The source IDs shown in a stub are rendered from these edges, never from text the LLM wrote.
 
 ## Compaction configuration
 
