@@ -115,6 +115,7 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 Abstract calls write `usage` rows with `source = 'abstract'` and purpose `lynx_blocks.abstract`.
 
 Measure the block-ID echo rate of a dev Hermes session with `scripts/echo_rate.py --since "YYYY-MM-DD HH:MM:SS"` (ticket 1023).
+Watch the context ops of a session live with `scripts/watch_ops.py [--db PATH] [--session ID|latest] [-n 20] [--interval 2] [--once]` (ticket 1034); `--once` prints once and exits.
 Each database stores its block files in its own `<db stem>.blocks/` directory next to the file (ticket 1033), so two
 databases in one directory no longer share block files. On first open after the upgrade, files of this database's blocks
 are copied (never moved) from a legacy shared `blocks/` folder if it exists.
