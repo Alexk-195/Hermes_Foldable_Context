@@ -26,7 +26,7 @@ tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that inde
    source `lynx_index`). Port it to Python with the same test vectors. A typo gives "invalid ID (probable
    typo)", an unknown but valid ID gives "unknown ID": two different error messages.
 5. **FOLD instead of DROP.** FOLD is the normal way to shrink and is lossless. DROP only when a user message
-   asks to forget something; it must name that user block (`D B-x u=B-y`), the engine checks that `B-y` is a
+   asks to forget something; it must name that user block (`DRP B-x u=B-y`), the engine checks that `B-y` is a
    real user message.
 6. **The LLM is told the fill level** only when needed, without breaking the cache:
    - at the start of a turn through the plugin hook `pre_llm_call`: its returned text is appended to the current
@@ -53,27 +53,27 @@ tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that inde
 
 ## Operations (DSL in the `context_ops` argument)
 
-One op per line. Each op has a **one-letter code** to save tokens; the rest of the line after the fixed
+One op per line. Each op has a **three-letter code** to save tokens; the rest of the line after the fixed
 fields is free text (single line). Field names are one letter too (`c=` context, `r=` replace, `u=` the
 authorising user block). The long names (`FOLD`, `REPL`, ...) are accepted as aliases, because models will
 sometimes write them; the database stores the canonical code.
 
 | Code | Op | Syntax | Effect |
 |---|---|---|---|
-| `F` | FOLD | `F B-x key stub` | store the block under `key`, leave `[B-x folded -> key] stub` |
-| `R` | REPL | `R B-x text` | replace the visible text; internally a FOLD, the original stays loadable |
-| `L` | LOAD | `L key` / `L F-...` / `L C-...` | insert a stored block, or a Lynx file or chunk, as the tool result |
-| `D` | DROP | `D B-x u=B-y` | remove from the context, no stub, not loadable any more; only with a user block that asks for it. The block stays in the database, marked `dropped` |
-| `S` | SUMMARIZE | `S c=B-a,B-b r=B-c..B-f focus text` | separate LLM call writes a summary of the `r` blocks, reading the `c` blocks as background; the summary becomes a new block that replaces the `r` blocks; we append the source list |
+| `FLD` | FOLD | `FLD B-x key stub` | store the block under `key`, leave `[B-x folded -> key] stub` |
+| `RPL` | REPL | `RPL B-x text` | replace the visible text; internally a FOLD, the original stays loadable |
+| `LOD` | LOAD | `LOD key` / `LOD F-...` / `LOD C-...` | insert a stored block, or a Lynx file or chunk, as the tool result |
+| `DRP` | DROP | `DRP B-x u=B-y` | remove from the context, no stub, not loadable any more; only with a user block that asks for it. The block stays in the database, marked `dropped` |
+| `SUM` | SUMMARIZE | `SUM c=B-a,B-b r=B-c..B-f focus text` | separate LLM call writes a summary of the `r` blocks, reading the `c` blocks as background; the summary becomes a new block that replaces the `r` blocks; we append the source list |
 
 Example of one `context_ops` argument:
 ```
-F B-7K3Q parser_notes Parser von foo.py analysiert, Bug in parse_args
-S r=B-8M2X..B-9A4D Tests und Fixes zu parse_args, Dateinamen behalten
-L parser_notes
+FLD B-7K3Q parser_notes Parser von foo.py analysiert, Bug in parse_args
+SUM r=B-8M2X..B-9A4D Tests und Fixes zu parse_args, Dateinamen behalten
+LOD parser_notes
 ```
 
-Token note: the op codes save little (a word like `FOLD` is usually one token already). Most of the cost is
+Token note: the op codes save little (a word like `FOLD` is usually one token already); three letters stay readable for the model. Most of the cost is
 in the block IDs (about 4-5 tokens each), the stub texts and the free text, so keep stubs and focus texts
 short and allow ranges (`..`) wherever several blocks are named.
 
