@@ -50,11 +50,12 @@ tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that inde
    **IDs are unique for the whole computer**: the payload is the row number of the block in one machine-wide
    database (see "Block ID creation"), so no two blocks on this machine ever share an ID, across sessions,
    Hermes profiles and `HERMES_HOME`s.
-5. **FOLD instead of DROP.** FOLD is the normal way to shrink and is lossless; it can fold several blocks into
-   one stub, also stubs of earlier folds (group fold). DROP removes stubs that are no longer needed (folded
-   blocks, summaries): their block files stay and they stay loadable by their ID. DROP of an unfolded
-   original block only when a user message asks to forget something; it must name that user block
-   (`DRP B-x u=B-y`), the engine checks that `B-y` is a real user message.
+5. **FOLD and DROP, the model decides.** FOLD is lossless and leaves a stub; it can fold several blocks into one
+   stub, also stubs of earlier folds (group fold). DROP removes any unprotected block from the context without a
+   stub, decided by the model itself (user decision, replaces the earlier rule "originals only on user request").
+   The block file and all rows stay, and a dropped block stays loadable by its ID. `u=` is optional: `DRP B-x
+   u=B-y` records that the user message `B-y` asked to forget it (`authorised_by` edge, checked to be a real
+   user message); only such a block is no longer loadable or searchable.
 6. **The LLM is told the fill level** only when needed, without breaking the cache:
    - at the start of a turn through the plugin hook `pre_llm_call`: its returned text is appended to the current
      user message and stored with it (`agent/turn_context.py` L912-936, F-29RVX; docs
@@ -98,7 +99,7 @@ sometimes write them; the database stores the canonical code.
 |---|---|---|---|
 | `FLD` | FOLD | `FLD B-x stub` / `FLD B-a..B-d stub` / `FLD B-a,B-c,B-f stub` | create a new inner node with its own block ID over the given blocks; one stub `[B-n = FLD B-a..B-d] stub` takes the place of the first block, the others vanish from the context |
 | `LOD` | LOAD | `LOD B-x`, several at once: `LOD B-a..B-d,B-x` | bring back content as the tool result: the children of an inner node, or the original of a folded, summarized or dropped-stub block |
-| `DRP` | DROP | `DRP B-x` (stub or summary) / `DRP B-x u=B-y` (original) | remove from the context, no stub. A stub or summary can be dropped freely; it stays loadable by its ID. An original block only with a user block that asks to forget it; then it is not loadable any more. The row always stays in the database, marked `dropped` |
+| `DRP` | DROP | `DRP B-x` / `DRP B-x u=B-y` | remove from the context, no stub, for any unprotected block; the model decides. It stays loadable by its ID. With the optional `u=` (a real user message that asked to forget it) it is no longer loadable or searchable. File and rows always stay, the block is marked `dropped` |
 | `SUM` | SUMMARIZE | `SUM c=B-a,B-b r=B-c..B-f focus text` | separate LLM call writes a summary of the `r` blocks, reading the `c` blocks as background; the summary becomes a new block that replaces the `r` blocks; we append the source list |
 
 **FOLD in detail:**
@@ -162,7 +163,7 @@ short and allow ranges (`..`) wherever several blocks are named.
   SUMMARIZE as well.
 
 Validation per op, independently: ID shape and check character, ID exists, block not protected, size within limits
-(LOAD), user block is a real user message (DROP), `r` blocks unprotected and tool pairs complete (FOLD,
+(LOAD), `u=` (if given) is a real user message (DROP), `r` blocks unprotected and tool pairs complete (FOLD,
 SUMMARIZE). A rejected op does not stop the others. Exact syntax, quoting and limits: sub-ticket 1013.
 
 **Protected, never changed:** the system prompt (`messages[0]`), the current user message and the last N
@@ -391,6 +392,7 @@ and context size over the run.
 | 1023 | Block ID rendering that the model does not imitate | 1018 |
 | 1024 | Emergency folds as summaries; headlines for leaves; LOD instead of re-reading | 1018, 1022 |
 | 1025 | LLM abstracts for large leaves as abstract_of blocks | 1024 |
+| 1026 | DRP always allowed, u= optional | 1021 |
 
 ## Acceptance Criteria
 - [ ] Plugin loads in Hermes with `context.engine: lynx_blocks`; IDs are rendered from the first request
@@ -431,7 +433,7 @@ and context size over the run.
 
 ## Delegation rule (decided by the user)
 - Only very simple tickets are handed to the dev Hermes agent itself (as real work on this repo): 1019 (already
-  in progress) and 1021.
+  in progress), 1021 and 1026.
 - All other tickets are done by separate Sonnet subagents of the main agent: 1020, 1022, 1023, 1024, 1025.
 - The main agent reviews every result, runs the tests and closes the ticket.
 
@@ -452,4 +454,4 @@ and context size over the run.
 - Blocks: none
 - Blocked by: none
 - Related: 1000 (idea and decisions), 1001 (harness survey), 1002 (Hermes compaction), 1003 (opencode compaction),
-  sub-tickets 1011-1025
+  sub-tickets 1011-1026

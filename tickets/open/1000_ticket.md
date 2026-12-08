@@ -57,8 +57,9 @@ This is an exploration ticket. Its outcome is a decision and a prototype, not a 
   Usability comes before cost; extra cost for cache misses and SUMMARIZE is accepted.
 - **Op set**: FLD (one or several blocks into one stub, also group folds of stubs), LOD, DRP, SUM, with
   three-letter codes. REPL is removed: it is too close to FOLD and rewrites text without a trace.
-- **DROP**: stubs and summaries can be dropped freely (content stays loadable); an unfolded original only on
-  user request. Rows are never deleted from the database.
+- **DROP**: the model may drop any unprotected block itself (user decision, replaces "originals only on user
+  request"); a dropped block stays loadable. `u=` is optional and marks a block the user asked to forget, which is
+  then no longer loadable. Rows and files are never deleted.
 - **Exact trace**: every change is recorded (database, the `context_ops` call in the context, source IDs in
   every stub).
 - **A/B comparison later**: the same task with and without the plugin, comparing tokens and context size.

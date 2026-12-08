@@ -28,6 +28,14 @@ left before the cleanup line (`_room_chars`, LOD may not lift the fill above `cl
    - Parser (`ops_parser.py`, `block_id.py` item types), tree semantics (`tree_ops.py`), tool description and
      cleanup notice text are updated; the size check counts only the selected lines.
 
+3. **Repeated LOD of the same block:** a LOD result is a copy (the original stays in the tree); with 1026 the
+   model can drop an old copy with `DRP`.
+   - If a requested range is already completely in the context as an earlier LOD result, do not load it again;
+     say "B-8T3:1-200 is already in the context as B-xyz". If it overlaps partly, load only the missing lines
+     and say so.
+   - Optional: `LOD B-x:300-400 replace=B-xyz` loads the new range and drops the old copy in the same op
+     ("paging" through a large block).
+
 ## Acceptance Criteria
 - [ ] No per-call limit exists any more (code, settings, config example, docs); the case from op 294 (a fold
       whose children are 102 + 25 802 characters) loads when it fits below the cleanup line (test)
@@ -35,6 +43,7 @@ left before the cleanup line (`_room_chars`, LOD may not lift the fill above `cl
       ways out, including its line count (test)
 - [ ] `LOD B-x:<from>-<to>` loads exactly those lines; invalid ranges are rejected with clear messages (tests)
 - [ ] The line range is stored as a reference and shown in the rendered header (test)
+- [ ] A range already in the context is not loaded twice; partial overlap loads only the missing lines (tests)
 - [ ] Tool description and notice mention partial LOD; all existing tests still pass
 
 ## Notes
