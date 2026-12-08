@@ -47,6 +47,9 @@ This is an exploration ticket. Its outcome is a decision and a prototype, not a 
   inner nodes are FLD stubs and SUM summaries over their children (also over earlier inner nodes). The context
   is the frontier of this tree; FLD/SUM move it up, LOD brings content back down, nothing is deleted. The tree
   is stored in SQLite and can be explained down to the original messages.
+- **Only block IDs as references**: all ops, LOD included, take block IDs (`B-` prefix, check character)
+  only; no fold keys and no Lynx `F-`/`C-` UIDs, so the two projects stay separate. Files are read with the
+  Lynx index's own MCP tools; their results are ordinary leaf blocks. LOD checks the total size before loading.
 - **Target use case**: an agent on a cheap model in a session that never ends and is only modified.
   Usability comes before cost; extra cost for cache misses and SUMMARIZE is accepted.
 - **Op set**: FLD (one or several blocks into one stub, also group folds of stubs), LOD, DRP, SUM, with

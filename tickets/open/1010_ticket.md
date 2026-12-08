@@ -49,7 +49,7 @@ tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that inde
    typo)", an unknown but valid ID gives "unknown ID": two different error messages.
 5. **FOLD instead of DROP.** FOLD is the normal way to shrink and is lossless; it can fold several blocks into
    one stub, also stubs of earlier folds (group fold). DROP removes stubs that are no longer needed (folded
-   blocks, summaries): their content stays in the database and their key stays loadable. DROP of an unfolded
+   blocks, summaries): their content stays in the database and they stay loadable by their ID. DROP of an unfolded
    original block only when a user message asks to forget something; it must name that user block
    (`DRP B-x u=B-y`), the engine checks that `B-y` is a real user message.
 6. **The LLM is told the fill level** only when needed, without breaking the cache:
@@ -88,33 +88,38 @@ sometimes write them; the database stores the canonical code.
 
 | Code | Op | Syntax | Effect |
 |---|---|---|---|
-| `FLD` | FOLD | `FLD B-x key stub` / `FLD B-a..B-d key stub` / `FLD B-a,B-c,B-f key stub` | store the blocks under `key`, leave one stub `[FLD B-a..B-d -> key] stub` at the position of the first block; the others vanish from the context |
-| `LOD` | LOAD | `LOD key` / `LOD B-x` / `LOD F-...` / `LOD C-...`, several at once: `LOD key1,B-a..B-d,F-...` | bring back stored content as the tool result: a fold key, the original of a folded, summarized or dropped-stub block by its ID, or a Lynx file or chunk |
-| `DRP` | DROP | `DRP B-x` (stub or summary) / `DRP B-x u=B-y` (original) | remove from the context, no stub. A stub or summary can be dropped freely; its key stays loadable. An original block only with a user block that asks to forget it; then it is not loadable any more. The row always stays in the database, marked `dropped` |
+| `FLD` | FOLD | `FLD B-x stub` / `FLD B-a..B-d stub` / `FLD B-a,B-c,B-f stub` | create a new inner node with its own block ID over the given blocks; one stub `[B-n = FLD B-a..B-d] stub` takes the place of the first block, the others vanish from the context |
+| `LOD` | LOAD | `LOD B-x`, several at once: `LOD B-a..B-d,B-x` | bring back content as the tool result: the children of an inner node, or the original of a folded, summarized or dropped-stub block |
+| `DRP` | DROP | `DRP B-x` (stub or summary) / `DRP B-x u=B-y` (original) | remove from the context, no stub. A stub or summary can be dropped freely; it stays loadable by its ID. An original block only with a user block that asks to forget it; then it is not loadable any more. The row always stays in the database, marked `dropped` |
 | `SUM` | SUMMARIZE | `SUM c=B-a,B-b r=B-c..B-f focus text` | separate LLM call writes a summary of the `r` blocks, reading the `c` blocks as background; the summary becomes a new block that replaces the `r` blocks; we append the source list |
 
 **FOLD in detail:**
-- Several blocks: a range `B-a..B-d` (all blocks from a to d in context order) or a list. One `key`, one stub
-  written by the LLM; the engine adds the source IDs to the stub, so the stub always says what it stands for.
-- Group fold: the blocks may themselves be stubs of earlier folds. The new key then holds the member keys;
-  `LOD key` gives back the member stubs (one level), and `LOD` on a member key the originals. So a long session
-  can fold its history step by step into fewer and fewer stubs without losing anything.
+- Several blocks: a range `B-a..B-d` (all blocks from a to d in context order) or a list. The engine creates
+  a new inner node with a new block ID; the LLM writes only the stub text. The engine adds the source IDs to
+  the stub, so the stub always says what it stands for. No names or keys: block IDs are the only references.
+- Group fold: the blocks may themselves be stubs of earlier folds. `LOD` on the new node gives back the member
+  stubs (one level), `LOD` on a member the originals. So a long session can fold its history step by step into
+  fewer and fewer stubs without losing anything.
 - Tool calls and their results are always folded together.
 
 **LOAD in detail:**
-- Accepts a list of references, mixed: fold keys, block IDs (also ranges `B-a..B-d`) and Lynx `F-`/`C-` UIDs.
+- Accepts **only block IDs**, as a list and ranges (`B-a..B-d`). No Lynx `F-`/`C-` UIDs: the two projects stay
+  separate. Files are read with the Lynx index's own MCP tools, which the agent uses as normal tools; their
+  results become leaf blocks like any other tool result.
 - Each reference is validated on its own (check character, exists, not dropped by user request); invalid ones
-  are reported in the result, the valid ones are still loaded.
+  are reported in the result.
+- **Size check before loading**: the engine adds up the size of all requested items and compares it with a
+  per-call limit and with the room left before the cleanup line. If it is too much, nothing is loaded; the
+  result lists each item with its size, so the LLM can ask again for a smaller set. Both limits are
+  configurable.
 - The loaded content arrives as the `context_ops` tool result, each item headed by its source reference
   (`[LOD B-7K3Q] ...`), so the result is one new block that can be folded again later.
-- A size limit per call (configurable) protects against loading the whole history at once; items over the
-  limit are reported, not loaded.
 
 Example of one `context_ops` argument:
 ```
-FLD B-7K3Q..B-2N8P parser_notes Parser von foo.py analysiert, Bug in parse_args
+FLD B-7K3Q..B-2N8P Parser von foo.py analysiert, Bug in parse_args
 SUM r=B-8M2X..B-9A4D Tests und Fixes zu parse_args, Dateinamen behalten
-LOD parser_notes
+LOD B-5H1R,B-6J2S
 ```
 
 Token note: the op codes save little (a word like `FOLD` is usually one token already); three letters stay readable for the model. Most of the cost is
@@ -142,7 +147,7 @@ short and allow ranges (`..`) wherever several blocks are named.
   real summary through a separate call, so the main LLM need not write it. The emergency `compress()` can use
   SUMMARIZE as well.
 
-Validation per op, independently: ID shape and check character, ID exists, block not protected, key exists
+Validation per op, independently: ID shape and check character, ID exists, block not protected, size within limits
 (LOAD), user block is a real user message (DROP), `replace` blocks unprotected and pairs complete (SUMMARIZE). A rejected op does not stop the others. Exact syntax,
 quoting and limits are part of sub-ticket 1012.
 
@@ -170,7 +175,7 @@ A tool call and its tool result are folded together, never split (strict provide
 | Cache clock | `agent/prompt_cache_clock.py` (F-5HQVA), `prompt_cache_is_cold` L824-846 | not public plugin API: use carefully or track our own |
 | Prompt caching | `agent/prompt_caching.py` (F-29ZYG) | breakpoints are re-derived on the list `select_context` returns |
 | Side model | `ctx.llm` (F-5B7D4 L185-193) | `complete` for the SUMMARIZE call |
-| Lynx for LOAD | Hermes MCP client (`tools/connectors/mcp.py`, F-1X60Y) | Lynx MCP server attached as tools, or called from the plugin |
+| File access | Hermes MCP client (`tools/connectors/mcp.py`, F-1X60Y) | the Lynx index MCP tools are attached as normal agent tools; the plugin does not call them |
 
 ## How the plugin works
 
@@ -207,11 +212,9 @@ A tool call and its tool result are folded together, never split (strict provide
      context can be rebuilt;
    - `block_versions`: every content version of a block (original, stub, summary), so nothing is lost;
    - `block_state`: current state per block (`visible`, `folded`, `summarized`, `dropped`) with the op that set
-     it, and for folds the group (key) the block belongs to;
+     it, and for folded blocks the inner node they belong to;
    - `ops`: every operation in order: raw DSL line, parsed op, author (main LLM or emergency
      `compress()`), turn, result (`applied` / `rejected` + reason), fill level before and after;
-   - `memory`: FOLD keys as names of inner nodes, for LOAD (originals dropped on user request are excluded
-     from LOAD and search);
    - `usage`: per API call `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size.
    The current context state is derived from these tables, so any past state can be rebuilt. It must reload in
    `bind_session_state` / `on_session_start`, because hygiene and subagents build a fresh engine through
