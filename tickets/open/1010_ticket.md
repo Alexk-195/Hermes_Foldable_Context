@@ -429,6 +429,12 @@ and context size over the run.
 - The Lynx index (rev a84aa75be) and the dev worktree (9dcc0aec) are different Hermes revisions: line numbers
   cited here can be off in the worktree. Check them there before relying on them.
 
+## Delegation rule (decided by the user)
+- Only very simple tickets are handed to the dev Hermes agent itself (as real work on this repo): 1019 (already
+  in progress) and 1021.
+- All other tickets are done by separate Sonnet subagents of the main agent: 1020, 1022, 1023, 1024, 1025.
+- The main agent reviews every result, runs the tests and closes the ticket.
+
 ## Dev environment (set up 2026-12-08)
 - Installed Hermes: `/home/mint/hermes_agent` (live install, gateway runs from it, `HERMES_HOME=~/.hermes`),
   updated to v0.23.6 (release commit a6d60eda, detached HEAD set by `hermes update`), full clone now.
