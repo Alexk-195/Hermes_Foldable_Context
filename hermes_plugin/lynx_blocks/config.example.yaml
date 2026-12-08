@@ -1,0 +1,20 @@
+# Copy to ~/.local/share/lynx_blocks/config.yaml; LYNX_BLOCKS_CONFIG can select another path.
+# Environment variables override these values. LYNX_BLOCKS_DB overrides only the database path.
+db: ~/.local/share/lynx_blocks/lynx_blocks.db # database; blocks/ is stored alongside it
+cleanup_fraction: 0.65 # cleanup notice threshold (0 disables notices)
+emergency_fraction: 0.90 # emergency folding threshold
+emergency_target: 0.50 # target fill after emergency folding
+protect_users: 2 # number of previous real user messages protected
+protect_pairs: 3 # newest tool pairs of the running turn protected
+chars_per_token: 4 # characters per estimated token
+sum: # model request settings
+  model: "" # SUM model; empty uses the main model
+  provider: "" # SUM provider; empty uses the main provider
+  timeout: 120 # SUM call timeout in seconds
+  max_tokens: 2000 # maximum generated SUM tokens
+  stub: false # use the development-only placeholder summariser
+ops: # context_ops parser limits
+  max_ops: 50 # operations accepted per context_ops call
+  max_ids: 200 # IDs or ranges accepted per field
+  target_text: 500 # recommended stub/focus length in characters
+  max_text: 1500 # hard stub/focus limit in characters

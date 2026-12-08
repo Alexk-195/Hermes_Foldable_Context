@@ -121,8 +121,9 @@ def test_context_ops_end_to_end_on_a_scripted_model(lynx_blocks_db):
     assert "line 1 DRP applied" in out
     assert not any(str(m.get("content")).startswith("[%s" % stub) for m in host.request())
     # protected: the current user message
-    cur = ids_in(host.request())[[r["content"] for r in host.conv.rows].index("current") - 3]
-    assert "protected, cannot be changed" in host.tool("FLD %s no" % cur)
+    current = next(m for m in host.request() if m.get("role") == "user" and str(m.get("content", "")).endswith("current"))
+    cur = ids_in([current])[0]
+    assert "protected as the current" in host.tool("FLD %s no" % cur)
 
 
 def test_clone_sees_folds_of_another_instance(lynx_blocks_db):

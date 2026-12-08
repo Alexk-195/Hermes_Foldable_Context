@@ -22,7 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 @pytest.fixture(autouse=True)
 def lynx_blocks_db(tmp_path, monkeypatch):
-    """Point LYNX_BLOCKS_DB at a temporary file so tests never touch the machine-wide database."""
+    """Use temporary database and missing config paths so tests never touch machine-wide Lynx Blocks state."""
     db = tmp_path / "lynx_blocks.db"
     monkeypatch.setenv("LYNX_BLOCKS_DB", str(db))
+    monkeypatch.setenv("LYNX_BLOCKS_CONFIG", str(tmp_path / "lynx_blocks_config.yaml"))
     return db

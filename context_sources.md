@@ -3,13 +3,14 @@
 file:./CLAUDE.md:# Instructions for AI Agents
 file:./CONTRIBUTING.md:# Guide for contributing to the project. Read this before modifying or creating new files and folders
 file:./MEMORIES.md:# Project Memory - Important Cross-Cutting Notes
-file:./README.md:# Lynx agent: new context generation for agents
+file:./README.md:# Lynx Blocks: persistent context trees for Hermes agents
 file:./context.py:Script for printing context of the project for AI coding agents
 folder:./hermes_plugin:# Hermes Agent plugin sources (lynx_blocks context engine, ticket 1010)
 folder:./hermes_plugin/lynx_blocks:# lynx_blocks: Hermes context engine plugin with block IDs and the context_ops tool
 file:./hermes_plugin/lynx_blocks/__init__.py:Hermes plugin entry: register(ctx) registers the lynx_blocks context engine
 file:./hermes_plugin/lynx_blocks/block_id.py:Block ID codec: B- prefix, Crockford Base32, Luhn mod 32 check character; parsing of ID lists with ranges kept as endpoints
 file:./hermes_plugin/lynx_blocks/compaction.py:Durable commit and emergency ladder of the lynx_blocks engine: stored rows vs frontier, stub rows with engine uids, folding of the oldest unprotected blocks, size and progress rules
+file:./hermes_plugin/lynx_blocks/config.example.yaml:
 file:./hermes_plugin/lynx_blocks/context_ops_tool.py:The context_ops tool: schema text, EngineConfig from env, run_context_ops (register rows, protection, parse, apply, report with fill level), stub summariser
 file:./hermes_plugin/lynx_blocks/engine.py:LynxBlocksEngine: Hermes ContextEngine that renders the knowledge tree into each request, serves the context_ops tool and logs usage
 file:./hermes_plugin/lynx_blocks/hooks.py:Plugin hooks of lynx_blocks: pre_llm_call (cleanup notice at turn start) and transform_tool_result (notice on the newest tool result in a tool loop)
@@ -17,11 +18,15 @@ file:./hermes_plugin/lynx_blocks/message_blocks.py:Hermes message rows to knowle
 file:./hermes_plugin/lynx_blocks/notices.py:Fill level and cleanup notice of lynx_blocks: own estimate plus real prompt_tokens, once-per-crossing state in the database, text with the largest foldable blocks
 file:./hermes_plugin/lynx_blocks/ops_parser.py:Parser and syntax validation of the context_ops DSL string: FLD LOD DRP SUM lines to parsed ops or line errors
 file:./hermes_plugin/lynx_blocks/plugin.yaml:
+file:./hermes_plugin/lynx_blocks/report.py:Measurement report of one lynx_blocks session (ticket 1018): fill level, ops per cleanup, cache per API call, first changed block, knowledge tree size and the tree itself
+file:./hermes_plugin/lynx_blocks/review_notes_hermes.md:# Review notes: `message_blocks.py`
+file:./hermes_plugin/lynx_blocks/settings.py:Central defaults, safe YAML loading, validation, environment precedence, and mtime-based reload for lynx_blocks settings
 file:./hermes_plugin/lynx_blocks/summariser.py:The real SUM summariser: prompt, call through ctx.llm.complete with timeout, usage row; failure raises so the op is rejected
 folder:./hermes_plugin/lynx_blocks/tests:# pytest tests for the pure-logic modules of lynx_blocks (no Hermes imports, temporary LYNX_BLOCKS_DB)
 file:./hermes_plugin/lynx_blocks/tests/conftest.py:pytest setup for lynx_blocks: temporary LYNX_BLOCKS_DB per test, package dir on sys.path
 file:./hermes_plugin/lynx_blocks/tests/conv_helpers.py:Test helper: a fake Hermes conversation (rows with message_uid, request copy with system head) for message_blocks, context_ops_tool and engine tests
 file:./hermes_plugin/lynx_blocks/tests/test_block_id.py:Tests of block_id: Java test vectors of lynx_index, round trips, typo detection rate, lookalikes, ID lists and ranges
+file:./hermes_plugin/lynx_blocks/tests/test_block_id_extra.py:Additional edge-case tests for block_id low-level decoding and list limits
 file:./hermes_plugin/lynx_blocks/tests/test_compaction.py:Tests of compaction (pure): stub row uids, pending difference, durable commit rows, rendering unchanged after a commit, emergency ladder with protection and tool pairs, group fold, per-session uids (branch copies)
 file:./hermes_plugin/lynx_blocks/tests/test_compaction_engine.py:Engine-level tests of the compaction methods (need Hermes): should_compress, preflight and commit confirmation, update_model line, host threshold lowering, skip marker, overflow mode, host call shape of compress
 file:./hermes_plugin/lynx_blocks/tests/test_compaction_hermes.py:End-to-end tests of the compaction paths against the real Hermes AIAgent (dev worktree): engine preflight commit, overflow recovery, gateway hygiene, compression.enabled false, built-in ContextCompressor never used, rendering unchanged after a durable commit
@@ -31,6 +36,9 @@ file:./hermes_plugin/lynx_blocks/tests/test_message_blocks.py:Tests of message_b
 file:./hermes_plugin/lynx_blocks/tests/test_notices.py:Pure tests of ticket 1017: cleanup notice once per crossing (turn start and tool loop, state in the database), notice text, echo stripping, SUM through a fake ctx.llm with failure and timeout paths
 file:./hermes_plugin/lynx_blocks/tests/test_notices_hermes.py:Tests of ticket 1017 that import Hermes: notice through the real pre_llm_call collector and transform_tool_result hook, injection never changes sent bytes, engine re-arm and SUM through a fake ctx.llm, register(ctx) wiring
 file:./hermes_plugin/lynx_blocks/tests/test_ops_parser.py:Tests of ops_parser: every op, ids lists ranges, aliases, rejected lines per rule, limits, fuzz never raises
+file:./hermes_plugin/lynx_blocks/tests/test_report.py:Test of report.py (ticket 1018): the report of a small session in a temp store shows fill, cache, ops, tree and a successful walk check
+file:./hermes_plugin/lynx_blocks/tests/test_settings.py:Tests for lynx_blocks settings precedence, YAML loading, validation, file reload, and database path independence
+file:./hermes_plugin/lynx_blocks/tests/test_summariser_extra.py:Supplemental tests of SUM message assembly and prompt constraints
 file:./hermes_plugin/lynx_blocks/tests/test_test_setup.py:Checks the pytest setup itself: tests get a temporary LYNX_BLOCKS_DB, never the machine-wide database
 file:./hermes_plugin/lynx_blocks/tests/test_tree_ops.py:Tests of tree_ops: FLD LOD DRP SUM applied and rejected, group folds, ranges in frontier order, protection, tool pairs, size limits, tree walk, frontier history
 file:./hermes_plugin/lynx_blocks/tests/test_tree_store.py:Tests of tree_store: schema, WAL, block files, append-only guarantees, no content in the database, parallel threads and processes, broken blocks

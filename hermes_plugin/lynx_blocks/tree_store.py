@@ -39,12 +39,13 @@ from typing import List, Optional
 
 try:
     from . import block_id
+    from .settings import DEFAULT_DB, load_settings
 except ImportError:  # loaded as a top-level module (tests, loading by file path)
     import block_id
+    from settings import DEFAULT_DB, load_settings
 
 log = logging.getLogger("lynx_blocks.tree_store")
 
-DEFAULT_DB = "~/.local/share/lynx_blocks/lynx_blocks.db"
 BUSY_TIMEOUT_MS = 30000
 STRUCTURAL_EDGES = ("fold", "summary")  # parent -> children; the tree
 SPAN_LIMIT = 4  # a stub lists up to this many sources; more are shown as ``B-first..B-last``
@@ -172,8 +173,8 @@ class Rendered:
 
 
 def db_path_from_env():
-    """``LYNX_BLOCKS_DB`` or the default ``~/.local/share/lynx_blocks/lynx_blocks.db``."""
-    return Path(os.environ.get("LYNX_BLOCKS_DB") or DEFAULT_DB).expanduser()
+    """Effective database path: environment, config file, then the machine-wide default."""
+    return Path(load_settings()["db"])
 
 
 def span(ids):
@@ -244,7 +245,7 @@ class _Tx:
 
 
 class Store:
-    """The knowledge tree: open with ``Store()`` (path from ``LYNX_BLOCKS_DB``) or ``Store(db_path)``."""
+    """The knowledge tree: open with ``Store()`` (effective machine-wide path) or ``Store(db_path)``."""
 
     def __init__(self, db_path=None):
         self.db_path = Path(db_path).expanduser() if db_path else db_path_from_env()
@@ -589,5 +590,5 @@ class Store:
 
 
 def open_store(db_path=None):
-    """Open (and initialise) the store: ``LYNX_BLOCKS_DB`` or the default path, ``blocks/`` next to it."""
+    """Open (and initialise) the store using config/environment precedence; ``blocks/`` is stored alongside it."""
     return Store(db_path)

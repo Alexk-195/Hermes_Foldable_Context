@@ -17,21 +17,22 @@ from it (:func:`notices.check_notice`), so every instance and process agrees on 
 """
 import logging
 import threading
+from pathlib import Path
 
 try:
     from . import notices
     from .context_ops_tool import TOOL_NAME, EngineConfig
-    from .tree_store import Store
+    from .tree_store import Store, db_path_from_env
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import notices
     from context_ops_tool import TOOL_NAME, EngineConfig
-    from tree_store import Store
+    from tree_store import Store, db_path_from_env
 
 log = logging.getLogger("lynx_blocks.hooks")
 
 
 class LynxHooks:
-    """The two hook callbacks, sharing a configuration and a database path (None = ``LYNX_BLOCKS_DB`` or the default)."""
+    """The two hook callbacks, sharing settings and a database path (None = config, ``LYNX_BLOCKS_DB``, or default)."""
 
     def __init__(self, config=None, db_path=None):
         self.config = config or EngineConfig.from_env()
@@ -40,13 +41,19 @@ class LynxHooks:
 
     def store(self):
         store = getattr(self._local, "store", None)
+        target_path = self.db_path if self.db_path is not None else self.config.db
+        target = Path(target_path).expanduser() if target_path else db_path_from_env()
+        if store is not None and store.db_path != target:
+            store.close()
+            store = self._local.store = None
         if store is None:
-            store = self._local.store = Store(self.db_path)
+            store = self._local.store = Store(target_path)
         return store
 
     def pre_llm_call(self, session_id=None, user_message=None, **kwargs):
         """Turn start: ``{"context": notice}`` when the fill is above the cleanup line and this crossing was not notified."""
         try:
+            self.config.refresh()
             extra = len(user_message) if isinstance(user_message, str) else 0
             text = notices.check_notice(self.store(), session_id, self.config, "turn_start", extra_chars=extra)
         except Exception:
@@ -59,6 +66,7 @@ class LynxHooks:
         if tool_name == TOOL_NAME or not isinstance(result, str):  # context_ops reports the fill level itself
             return None
         try:
+            self.config.refresh()
             text = notices.check_notice(self.store(), session_id, self.config, "tool_loop", extra_chars=len(result))
         except Exception:
             log.warning("cleanup notice in the tool loop failed", exc_info=True)

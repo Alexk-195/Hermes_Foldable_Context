@@ -212,9 +212,9 @@ def test_protected_blocks_users_and_newest_pairs(store):
     names = {block_id.encode(b) for b in prot}
     want = [r for r in c.rows if r["role"] == "user" and not r.get("injected")][-3:]
     want += [x for a, t in pairs[-3:] for x in (a, t)]
-    assert prot == {by[r["message_uid"]] for r in want}
-    assert not (prot & {by[a["message_uid"]] for a, t in pairs[:2]})
+    assert set(prot) == {by[r["message_uid"]] for r in want}
+    assert not (set(prot) & {by[a["message_uid"]] for a, t in pairs[:2]})
     assert len(names) == 9
-    assert mb.protected_blocks(c.rows, by, real_user, 0, 0) == {by[c.rows[8]["message_uid"]]}
+    assert set(mb.protected_blocks(c.rows, by, real_user, 0, 0)) == {by[c.rows[8]["message_uid"]]}
     assert mb.real_user_blocks(c.rows, by, real_user) == {by[r["message_uid"]] for r in c.rows
                                                           if r["role"] == "user" and not r.get("injected")}

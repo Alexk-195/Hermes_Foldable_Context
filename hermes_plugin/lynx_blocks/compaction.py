@@ -40,6 +40,7 @@ try:
     from .message_blocks import (call_ids, content_text, is_stub_row, leaf_text, message_uid, protected_blocks,
                                  register_messages, stub_block, stub_uid)
     from .ops_parser import FoldOp
+    from .settings import DEFAULTS
     from .tree_ops import apply_ops
     from .tree_store import span
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
@@ -47,12 +48,13 @@ except ImportError:  # loaded as top-level modules (tests, loading by file path)
     from message_blocks import (call_ids, content_text, is_stub_row, leaf_text, message_uid, protected_blocks,
                                 register_messages, stub_block, stub_uid)
     from ops_parser import FoldOp
+    from settings import DEFAULTS
     from tree_ops import apply_ops
     from tree_store import span
 
 log = logging.getLogger("lynx_blocks.compaction")
 
-CHARS_PER_TOKEN = 4
+CHARS_PER_TOKEN = DEFAULTS["chars_per_token"]
 MIN_SHRINK = 0.10  # the ladder aims at a stored list this much smaller (Hermes demands more than 5 %)
 RUN_LIMIT = 50  # blocks per generated fold
 STUB_SNIPPET = 60  # characters of a block shown in a generated stub
@@ -290,7 +292,7 @@ def compress_rows(store, session, messages, *, config, is_real_user, known=None,
     in_tokens = estimate([_strip(m) for m in messages])  # without Hermes' persistence markers, like the new rows
 
     def own_tokens():
-        return store.fill_chars(session) // CHARS_PER_TOKEN + overhead_tokens
+        return store.fill_chars(session) // config.chars_per_token + overhead_tokens
 
     def stored_tokens(plan):
         return estimate(plan.rows)
@@ -310,9 +312,11 @@ def compress_rows(store, session, messages, *, config, is_real_user, known=None,
                 break
             goals = dict(goal_own=max(0, own - target_tokens) if target_tokens else 0,
                          goal_stored=max(0, out_tokens - int(in_tokens * (1 - MIN_SHRINK))), estimate=estimate)
-            made = _fold_round(store, session, state, protected, turn, is_real_user, leaf=True, **goals)
+            made = _fold_round(store, session, state, protected, turn, is_real_user,
+                               chars_per_token=config.chars_per_token, leaf=True, **goals)
             if not made:  # no leaf left (or none worth folding): group-fold the stubs
-                made = _fold_round(store, session, state, protected, turn, is_real_user, leaf=False, **goals)
+                made = _fold_round(store, session, state, protected, turn, is_real_user,
+                                   chars_per_token=config.chars_per_token, leaf=False, **goals)
             if not made:
                 break
             new_nodes += made
@@ -336,7 +340,8 @@ def _strip(m):
     return {k: v for k, v in m.items() if k != "_db_persisted"}
 
 
-def _fold_round(store, session, state, protected, turn, is_real_user, *, goal_own, goal_stored, estimate, leaf):
+def _fold_round(store, session, state, protected, turn, is_real_user, *, goal_own, goal_stored, estimate,
+                chars_per_token, leaf):
     """Fold the oldest foldable blocks until the planned savings reach the goals (token estimates); returns the number of
     new inner nodes. ``leaf`` False: group-fold the stubs instead."""
     pos = {n.block_id: i for i, n in enumerate(state.nodes)}
@@ -348,7 +353,7 @@ def _fold_round(store, session, state, protected, turn, is_real_user, *, goal_ow
             if own_saved >= goal_own and stored_saved >= goal_stored and chosen:
                 break
             chosen.append(unit)
-            own_saved += sum(len(state.nodes[pos[b]].text) for b in unit) // CHARS_PER_TOKEN
+            own_saved += sum(len(state.nodes[pos[b]].text) for b in unit) // chars_per_token
             stored_saved += estimate([state.messages[state.rows_by_block[b]] for b in unit])
         for run in _runs(chosen, pos):
             nodes = [state.nodes[pos[b]] for b in run]

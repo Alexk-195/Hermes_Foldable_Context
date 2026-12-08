@@ -16,7 +16,7 @@ Rules, in the order they are checked:
   ``not in the current context`` (exists, but folded, summarized or dropped);
 * FLD, SUM ``r=``, DRP act only on context nodes that are not protected and whose tool pair is complete in the
   op; FLD/SUM/DRP are all-or-nothing per op, LOD validates each reference on its own;
-* DRP of a ``leaf`` needs ``u=`` naming a real user block; stubs, summaries and loaded blocks drop freely.
+* DRP drops any unprotected block; optional ``u=`` records a real user's request and prevents later loading.
 
 The caller passes the protection inputs (``protected``: set of block numbers; ``is_real_user``: callable or set)
 and the injected ``summariser(context_texts, replace_texts, focus) -> str``.
@@ -86,6 +86,8 @@ class _Call:
         self.pool = pool  # kind -> reserved block numbers not yet used
         self.frontier = frontier
         self.protected = frozenset(protected)
+        self.protected_reasons = (protected if isinstance(protected, dict)
+                                  else {block: "protected" for block in protected})
         self.is_real_user = is_real_user if callable(is_real_user) or is_real_user is None \
             else frozenset(is_real_user).__contains__
         self.summariser = summariser
@@ -158,9 +160,14 @@ class _Call:
 
     def check_removable(self, ids, what):
         """Protection and tool pairs for blocks that leave the context (``ids`` are all in the context)."""
-        prot = [b for b in ids if b in self.protected]
-        if prot:
-            raise _Reject("protected, cannot be changed: %s" % _names(prot))
+        grouped = {}
+        for block in ids:
+            reason = self.protected_reasons.get(block)
+            if reason:
+                grouped.setdefault(reason, []).append(block)
+        if grouped:
+            raise _Reject("\n".join("%s: %s" % (_names(blocks), reason)
+                                    for reason, blocks in grouped.items()))
         chosen, on = set(ids), set(self.frontier)
         for b in ids:
             missing = sorted(m for m in self.store.pair_group(b) if m in on and m not in chosen)
@@ -270,10 +277,6 @@ class _Call:
                 raise _Reject("u= %s: unknown ID" % _name(op.u))
             if info["kind"] != "leaf" or info["role"] != "user" or not (self.is_real_user and self.is_real_user(op.u)):
                 raise _Reject("u= %s is not a real user message" % _name(op.u))
-        originals = [b for b in ids if self.store.info(b)["kind"] == "leaf"]
-        if originals and op.u is None:
-            raise _Reject("%s is an original block: DRP needs u=<user block that asks to forget it>; "
-                          "fold it instead" % _names(originals))
         for b in ids:
             self.tx.set_state(b, "dropped", None, op_id)
             if op.u is not None:

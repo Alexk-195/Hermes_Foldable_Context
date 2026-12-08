@@ -185,24 +185,25 @@ def test_drop_summary_and_loaded_block(store):
     assert store.frontier("S") == [ids[2]]
 
 
-def test_drop_original_needs_real_user_block(store):
+def test_drop_original_is_free_or_forgets_with_real_user_block(store):
     u1, u2, a1, a2 = store.register_leaves("S", [Leaf("user", "forget the password hunter2", "u1"), Leaf("user", "[injected skill]", "u2"),
                                                  Leaf("assistant", "the password is hunter2", "a1"), Leaf("assistant", "ok", "a2")])
     real = {u1}
-    rej(store, "DRP %s" % E(a1), "needs u=")
-    rej(store, "DRP %s u=%s" % (E(a1), E(u2)), "not a real user message", is_real_user=real)  # injected user row
-    rej(store, "DRP %s u=%s" % (E(a1), E(a2)), "not a real user message", is_real_user={a2})  # not a user role
-    rej(store, "DRP %s u=%s" % (E(a1), E(u1 + 50)), "unknown ID", is_real_user=real)
-    rej(store, "DRP %s u=%s" % (E(a1), E(u1)), "not a real user message")  # no check available
-    rej(store, "DRP %s u=%s" % (E(u1), E(u1)), "itself", is_real_user=real)
-    rej(store, "DRP %s u=%s" % (E(a1), E(u1)), "protected", is_real_user=real, protected={a1})
-    r, = ok(store, "DRP %s u=%s" % (E(a1), E(u1)), is_real_user=lambda b: b == u1)
-    assert store.frontier("S") == [u1, u2, a2]
-    assert store.info(a1)["state"] == "dropped" and store.authorised_by(a1) == u1
-    assert store.block_path(a1).read_text() == "the password is hunter2"  # file stays
-    rej(store, "LOD %s" % E(a1), "dropped on user request")  # not loadable any more
-    rej(store, "SUM c=%s r=%s" % (E(a1), E(a2)), "dropped on user request", summariser=shorten)
-    rej(store, "DRP %s" % E(a1), "not in the current context (dropped on request of %s)" % E(u1))
+    ok(store, "DRP %s" % E(a1))
+    assert store.info(a1)["state"] == "dropped" and store.authorised_by(a1) is None
+    lod, = ok(store, "LOD %s" % E(a1))
+    assert "the password is hunter2" in lod.content
+    rej(store, "DRP %s u=%s" % (E(a2), E(u2)), "not a real user message", is_real_user=real)  # injected user row
+    rej(store, "DRP %s u=%s" % (E(a2), E(a2)), "itself", is_real_user=real)
+    rej(store, "DRP %s u=%s" % (E(a2), E(u1 + 50)), "unknown ID", is_real_user=real)
+    rej(store, "DRP %s u=%s" % (E(a2), E(u1)), "not a real user message")  # no check available
+    rej(store, "DRP %s u=%s" % (E(a2), E(u1)), "protected", is_real_user=real, protected={a2})
+    r, = ok(store, "DRP %s u=%s" % (E(a2), E(u1)), is_real_user=lambda b: b == u1)
+    assert store.info(a2)["state"] == "dropped" and store.authorised_by(a2) == u1
+    assert store.block_path(a2).read_text() == "ok"  # file stays
+    rej(store, "LOD %s" % E(a2), "dropped on user request")  # not loadable any more
+    rej(store, "SUM c=%s r=%s" % (E(a2), E(u1)), "dropped on user request", summariser=shorten)
+    rej(store, "DRP %s" % E(a2), "not in the current context (dropped on request of %s)" % E(u1))
 
 
 # ------------------------------------------------------------------ SUM

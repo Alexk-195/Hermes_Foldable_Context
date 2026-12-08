@@ -17,28 +17,31 @@ from typing import Optional
 try:
     from . import block_id
     from .message_blocks import protected_blocks, real_user_blocks, register_messages
-    from .ops_parser import DEFAULT_LIMITS, OpsLimits, parse_ops
+    from .ops_parser import OpsLimits, parse_ops
+    from .settings import DEFAULTS, SettingsLoader
     from .tree_ops import DEFAULT_MAX_LOAD_CHARS, apply_ops
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import block_id
     from message_blocks import protected_blocks, real_user_blocks, register_messages
-    from ops_parser import DEFAULT_LIMITS, OpsLimits, parse_ops
+    from ops_parser import OpsLimits, parse_ops
+    from settings import DEFAULTS, SettingsLoader
     from tree_ops import DEFAULT_MAX_LOAD_CHARS, apply_ops
 
 TOOL_NAME = "context_ops"
-CHARS_PER_TOKEN = 4  # rough estimate used for the fill level
+CHARS_PER_TOKEN = DEFAULTS["chars_per_token"]  # rough estimate used for the fill level
 
 TOOL_DESCRIPTION = (
     "Edit your own context. Every message in your context starts with a block ID like [B-7K3Q]. "
     "One op per line in `ops`:\n"
     "FLD <ids> <stub>  fold blocks into one short stub you write (lossless; the stub lists its sources)\n"
     "LOD <ids>  load back what a stub or summary stands for (arrives in this tool result)\n"
-    "DRP <ids>  drop a stub or summary; an original block only as DRP <ids> u=<user block that asked to forget it>\n"
+    "DRP <ids>  drop what is no longer needed; u=<real user ID> is optional. With u=, dropped blocks cannot be loaded/searched. "
+    "FLD keeps a stub; DRP does not.\n"
     "SUM [c=<ids>] r=<ids> [focus]  a summary replaces the r blocks (c = read-only background)\n"
     "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
     "Keep a stub or focus within about 500 characters (hard limit 1500). "
-    "A tool call and its result are always handled together. Protected, cannot be changed: "
-    "the system prompt, the current and the last user messages, the newest tool calls. "
+    "A tool call and its result are always handled together. Protection: system prompt; current/previous N real users "
+    "(fold in later turns); last K tool pairs (after more calls/next turn); active context_ops call. "
     "Ops run at once; the result lists applied and rejected ops with reasons and the fill level. "
     "The [B-x] prefix is added by the system: never write block IDs at the start of your own replies."
 )
@@ -61,16 +64,9 @@ def _env_int(name, default):
         return default
 
 
-def _env_float(name, default):
-    try:
-        return float(os.environ[name])
-    except (KeyError, ValueError):
-        return default
-
-
 @dataclass
 class EngineConfig:
-    """Configuration of the engine; ``from_env`` reads ``LYNX_BLOCKS_*`` (the plugin is created without arguments).
+    """Runtime settings; ``from_env`` applies defaults, the machine config file, then ``LYNX_BLOCKS_*`` overrides.
 
     * ``keep_users`` (N, default 2): real user messages protected before the current one (``LYNX_BLOCKS_PROTECT_USERS``);
     * ``keep_pairs`` (K, default 3): newest tool pairs of the running turn that are protected (``LYNX_BLOCKS_PROTECT_PAIRS``);
@@ -89,31 +85,48 @@ class EngineConfig:
       ``sum_timeout`` seconds (``LYNX_BLOCKS_SUM_TIMEOUT``, default 120) and ``sum_max_tokens`` (``LYNX_BLOCKS_SUM_MAX_TOKENS``, 2000).
     """
 
-    keep_users: int = 2
-    keep_pairs: int = 3
+    keep_users: int = DEFAULTS["protect_users"]
+    keep_pairs: int = DEFAULTS["protect_pairs"]
     max_load_chars: int = DEFAULT_MAX_LOAD_CHARS
-    cleanup_fraction: float = 0.65
-    emergency_fraction: float = 0.90
-    emergency_target: float = 0.50
-    sum_stub: bool = False
-    chars_per_token: int = CHARS_PER_TOKEN
-    sum_model: str = ""
-    sum_provider: str = ""
-    sum_timeout: float = 120.0
-    sum_max_tokens: int = 2000
-    limits: OpsLimits = field(default_factory=lambda: DEFAULT_LIMITS)
+    cleanup_fraction: float = DEFAULTS["cleanup_fraction"]
+    emergency_fraction: float = DEFAULTS["emergency_fraction"]
+    emergency_target: float = DEFAULTS["emergency_target"]
+    sum_stub: bool = DEFAULTS["sum"]["stub"]
+    chars_per_token: int = DEFAULTS["chars_per_token"]
+    sum_model: str = DEFAULTS["sum"]["model"]
+    sum_provider: str = DEFAULTS["sum"]["provider"]
+    sum_timeout: float = DEFAULTS["sum"]["timeout"]
+    sum_max_tokens: int = DEFAULTS["sum"]["max_tokens"]
+    db: Optional[str] = None
+    limits: OpsLimits = field(default_factory=OpsLimits)
+    _settings_loader: Optional[SettingsLoader] = field(default=None, repr=False, compare=False)
 
     @classmethod
     def from_env(cls):
-        return cls(keep_users=_env_int("LYNX_BLOCKS_PROTECT_USERS", 2), keep_pairs=_env_int("LYNX_BLOCKS_PROTECT_PAIRS", 3),
-                   max_load_chars=_env_int("LYNX_BLOCKS_MAX_LOAD_CHARS", DEFAULT_MAX_LOAD_CHARS),
-                   cleanup_fraction=_env_float("LYNX_BLOCKS_CLEANUP_FRACTION", 0.65),
-                   emergency_fraction=_env_float("LYNX_BLOCKS_EMERGENCY_FRACTION", 0.90),
-                   emergency_target=_env_float("LYNX_BLOCKS_EMERGENCY_TARGET", 0.50),
-                   sum_stub=os.environ.get("LYNX_BLOCKS_SUM_STUB", "") not in ("", "0"),
-                   chars_per_token=max(1, _env_int("LYNX_BLOCKS_CHARS_PER_TOKEN", CHARS_PER_TOKEN)),
-                   sum_model=os.environ.get("LYNX_BLOCKS_SUM_MODEL", ""), sum_provider=os.environ.get("LYNX_BLOCKS_SUM_PROVIDER", ""),
-                   sum_timeout=_env_float("LYNX_BLOCKS_SUM_TIMEOUT", 120.0), sum_max_tokens=_env_int("LYNX_BLOCKS_SUM_MAX_TOKENS", 2000))
+        config = cls(_settings_loader=SettingsLoader())
+        config.refresh()
+        return config
+
+    def refresh(self):
+        """Reload validated file settings and environment overrides when this config came from ``from_env``."""
+        if self._settings_loader is None:
+            return False
+        values = self._settings_loader.load()
+        self.keep_users = values["protect_users"]
+        self.keep_pairs = values["protect_pairs"]
+        self.cleanup_fraction = values["cleanup_fraction"]
+        self.emergency_fraction = values["emergency_fraction"]
+        self.emergency_target = values["emergency_target"]
+        self.sum_stub = values["sum"]["stub"]
+        self.chars_per_token = values["chars_per_token"]
+        self.sum_model = values["sum"]["model"]
+        self.sum_provider = values["sum"]["provider"]
+        self.sum_timeout = values["sum"]["timeout"]
+        self.sum_max_tokens = values["sum"]["max_tokens"]
+        self.db = values["db"]
+        self.limits = OpsLimits(**values["ops"])
+        self.max_load_chars = _env_int("LYNX_BLOCKS_MAX_LOAD_CHARS", DEFAULT_MAX_LOAD_CHARS)
+        return True
 
 
 def stub_summariser(context_texts, replace_texts, focus):

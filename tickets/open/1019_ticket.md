@@ -44,11 +44,11 @@ runtime, with environment variables still overriding it.
   temp paths).
 
 ## Acceptance Criteria
-- [ ] Every setting of the table is read from the file, overridable by its environment variable (tests)
-- [ ] A changed file takes effect in a running engine without restart (test with changed mtime)
-- [ ] Unknown keys and invalid values are logged and fall back to defaults; a missing or broken file works (tests)
-- [ ] `config.example.yaml` and `CONTRIBUTING.md` document every key
-- [ ] All existing tests still pass
+- [x] Every setting of the table is read from the file, overridable by its environment variable (tests)
+- [x] A changed file takes effect in a running engine without restart (test with changed mtime)
+- [x] Unknown keys and invalid values are logged and fall back to defaults; a missing or broken file works (tests)
+- [x] `config.example.yaml` and `CONTRIBUTING.md` document every key
+- [x] All existing tests still pass
 
 ## Notes
 - Assigned to the dev Hermes agent itself as real work on this repository during the 1018 run.

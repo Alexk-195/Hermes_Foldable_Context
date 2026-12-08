@@ -26,6 +26,7 @@ import json
 import logging
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent.context_engine import ContextEngine
@@ -34,14 +35,14 @@ try:
     from . import compaction, message_blocks, notices
     from .context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops
     from .summariser import LlmSummariser
-    from .tree_store import Store
+    from .tree_store import Store, db_path_from_env
 except ImportError:  # loaded by file path without a package (see __init__.py)
     import compaction
     import message_blocks
     import notices
     from context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops
     from summariser import LlmSummariser
-    from tree_store import Store
+    from tree_store import Store, db_path_from_env
 
 log = logging.getLogger("lynx_blocks.engine")
 
@@ -73,12 +74,13 @@ class _Pending:
     session: str
     op_id: int
     rows: int
+    db_path: str
 
 
 class LynxBlocksEngine(ContextEngine):
     """Block-based context engine. ``summariser(context_texts, replace_texts, focus) -> str`` serves SUM (tests inject
     one); without it SUM goes through ``ctx.llm`` (``llm``, or the handle found through the plugin system, see
-    :meth:`llm_handle`); ``db_path`` None means ``LYNX_BLOCKS_DB`` or the default path."""
+    :meth:`llm_handle`); ``db_path`` None uses ``LYNX_BLOCKS_DB`` or the machine config's database path."""
 
     emit_automatic_compaction_status = False
     # Hermes gates its turn-start preflight on ``len(messages) > protect_first_n + protect_last_n + 1``; the engine decides
@@ -91,7 +93,8 @@ class LynxBlocksEngine(ContextEngine):
         self.config = config or EngineConfig.from_env()
         self.summariser = summariser
         self.llm = llm  # ``ctx.llm`` when registered through the general plugin system, else None (see llm_handle)
-        self.db_path = db_path
+        self._db_path_override = db_path
+        self.db_path = db_path if db_path is not None else self.config.db
         self.is_real_user_message = is_real_user_message or hermes_real_user_message
         self.session_id: Optional[str] = None
         self._local = threading.local()
@@ -112,9 +115,28 @@ class LynxBlocksEngine(ContextEngine):
     def store(self) -> Store:
         """This thread's connection to the knowledge tree (opened on first use)."""
         store = getattr(self._local, "store", None)
+        target = Path(self.db_path).expanduser() if self.db_path else db_path_from_env()
+        if store is not None and store.db_path != target:
+            store.close()
+            store = self._local.store = None
         if store is None:
             store = self._local.store = Store(self.db_path)
         return store
+
+    def _refresh_config(self) -> None:
+        """Apply a changed settings file and its environment overrides before an engine operation."""
+        self.config.refresh()
+        if self._db_path_override is None:
+            next_path = self.config.db
+            if next_path != self.db_path:
+                self.db_path = next_path
+                self._known = {}
+                self._skip = None
+                self._ticket = None
+                self._pending_signature = None
+        context_length = getattr(self, "context_length", None)
+        if context_length is not None:
+            self.threshold_tokens = int(context_length * self.config.emergency_fraction)
 
     def close(self) -> None:
         """Close this thread's connection."""
@@ -127,7 +149,7 @@ class LynxBlocksEngine(ContextEngine):
         """Rendered frontier with a read cache keyed by ``(session, MAX(op_id))``; never the truth."""
         store = self.store()
         cache = getattr(self._local, "render_cache", None)
-        key = (session, store.latest_op_id(session))
+        key = (str(store.db_path), session, store.latest_op_id(session))
         if cache is None or cache[0] != key:
             cache = self._local.render_cache = (key, store.render(session))
         return cache[1]
@@ -136,6 +158,7 @@ class LynxBlocksEngine(ContextEngine):
 
     def bind_session_state(self, session_db=None, session_id=None, persistence=None, **kwargs) -> None:
         """Only sets the session ID; nothing is rebuilt (the database has everything)."""
+        self._refresh_config()
         self._set_session(session_id)
 
     def _set_session(self, session_id) -> None:
@@ -147,6 +170,7 @@ class LynxBlocksEngine(ContextEngine):
 
     def on_session_start(self, session_id: str, **kwargs) -> None:
         """Session binding; with ``boundary_reason="compression"`` also the confirmation of a commit (module doc)."""
+        self._refresh_config()
         if kwargs.get("boundary_reason") == "compression":
             with self._lock:
                 pending, self._pending = self._pending, None
@@ -156,7 +180,15 @@ class LynxBlocksEngine(ContextEngine):
                                 "compression.in_place: true", pending.session, session_id)
                 else:
                     try:
-                        self.store().record_commit(pending.session, pending.op_id, pending.rows)
+                        store = self.store()
+                        if str(store.db_path) == pending.db_path:
+                            store.record_commit(pending.session, pending.op_id, pending.rows)
+                        else:
+                            pending_store = Store(pending.db_path)
+                            try:
+                                pending_store.record_commit(pending.session, pending.op_id, pending.rows)
+                            finally:
+                                pending_store.close()
                     except Exception:
                         log.warning("could not record the commit", exc_info=True)
         self._set_session(session_id)
@@ -175,7 +207,8 @@ class LynxBlocksEngine(ContextEngine):
 
     def clone_for_agent(self) -> "LynxBlocksEngine":
         """A new engine with its own connection; copies only configuration and budget numbers, no context state."""
-        clone = LynxBlocksEngine(self.config, self.summariser, self.db_path, self.is_real_user_message, self.llm)
+        clone = LynxBlocksEngine(self.config, self.summariser, self._db_path_override,
+                                 self.is_real_user_message, self.llm)
         clone.context_length = self.context_length
         clone.threshold_tokens = self.threshold_tokens
         return clone
@@ -186,6 +219,7 @@ class LynxBlocksEngine(ContextEngine):
                        budget_tokens=0):
         """Register new rows as leaves and render the frontier of the session into this request (see
         :func:`message_blocks.build_request`). None (request unchanged) without a session or conversation rows."""
+        self._refresh_config()
         self._ticket = None  # a request was built: a pending preflight ticket is stale
         if not self.session_id or not conversation_messages:
             return None
@@ -235,6 +269,7 @@ class LynxBlocksEngine(ContextEngine):
         return [TOOL_SCHEMA]
 
     def handle_tool_call(self, name: str, args: Dict[str, Any], **kwargs) -> str:
+        self._refresh_config()
         if name != TOOL_SCHEMA["name"]:
             return json.dumps({"error": "Unknown context engine tool: %s" % name})
         out = run_context_ops(self.store(), self.session_id, args, kwargs.get("messages"), config=self.config,
@@ -246,6 +281,7 @@ class LynxBlocksEngine(ContextEngine):
     # ------------------------------------------------------------------ usage and compaction (1016/1017)
 
     def update_from_response(self, usage: Dict[str, Any]) -> None:
+        self._refresh_config()
         self._ticket = None
         self.last_prompt_tokens = usage.get("prompt_tokens", 0)
         self.last_completion_tokens = usage.get("completion_tokens", 0)
@@ -275,6 +311,7 @@ class LynxBlocksEngine(ContextEngine):
     def update_model(self, model, context_length, base_url="", api_key="", provider="", api_mode=""):
         """Window and emergency line (``threshold_tokens`` = ``emergency_fraction`` x window, default 0.90). The host's
         ``compression.threshold`` and ``model_thresholds`` do not apply: only an emergency compresses."""
+        self._refresh_config()
         self.context_length = context_length
         self.threshold_tokens = int(context_length * self.config.emergency_fraction)
 
@@ -293,6 +330,7 @@ class LynxBlocksEngine(ContextEngine):
     def own_tokens(self) -> Optional[int]:
         """Fold-aware size: rendered frontier (characters / 4) plus the measured overhead; None without a session.
         Rows that are not registered yet (appended since the last request) are not in it."""
+        self._refresh_config()
         if not self.session_id:
             return None
         chars = self.store().fill_chars(self.session_id)
@@ -302,10 +340,12 @@ class LynxBlocksEngine(ContextEngine):
         """Tokens above which the context is in an emergency: ``emergency_fraction`` x window. Computed from the window, not
         read from ``threshold_tokens``: the host lowers that attribute when its (here unused) auxiliary summary model has a
         smaller window (``conversation_compression._lower_threshold_to_aux_context``), which must not move our line."""
+        self._refresh_config()
         return int((self.context_length or 0) * self.config.emergency_fraction)
 
     def should_compress(self, prompt_tokens: Optional[int] = None) -> bool:
         """True only above the emergency line, on our own size; the host's figure (stored rows, unfolded) is ignored."""
+        self._refresh_config()
         if not self.emergency_line():
             return False
         try:
@@ -363,6 +403,7 @@ class LynxBlocksEngine(ContextEngine):
         only above the emergency line), manual ``/compress`` (``force``: fold down to the target), provider-proven overflow
         (``bypass_cooldown``: fold whatever it takes to shrink). Returns the list unchanged when nothing could shrink.
         Never raises: an error leaves the list as it is."""
+        self._refresh_config()
         ticket, self._ticket = self._ticket, None
         session = self.session_id
         if not session or not messages:
@@ -371,8 +412,9 @@ class LynxBlocksEngine(ContextEngine):
             ticket[0] is messages or ticket[1:] == (len(messages), message_blocks.message_uid(messages[-1]))))
         window = self.context_length or 0
         try:
+            store = self.store()
             outcome = compaction.compress_rows(
-                self.store(), session, messages, config=self.config, is_real_user=self._real_user, known=self._known,
+                store, session, messages, config=self.config, is_real_user=self._real_user, known=self._known,
                 estimate=hermes_estimate, line_tokens=self.emergency_line(), overhead_tokens=self._overhead_tokens(),
                 target_tokens=int(window * self.config.emergency_target) if window else 0,
                 must_shrink=bypass_cooldown, to_target=force)
@@ -386,7 +428,7 @@ class LynxBlocksEngine(ContextEngine):
             return messages
         plan = outcome.plan
         with self._lock:
-            self._pending = _Pending(session, plan.op_id, len(plan.rows))
+            self._pending = _Pending(session, plan.op_id, len(plan.rows), str(store.db_path))
         log.info("compress(): %s, %d -> %d rows, %d new emergency folds", plan.mode, len(messages), len(plan.rows),
                  plan.new_nodes)
         return plan.rows

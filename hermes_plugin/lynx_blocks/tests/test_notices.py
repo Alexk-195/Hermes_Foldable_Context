@@ -154,6 +154,8 @@ def test_notice_lists_largest_foldable_blocks_and_leaves_protected_ones_out(stor
     assert "about 90% full" in text and "cleanup line is 50%" in text
     assert "Largest foldable blocks" in text
     assert "FLD <ids>" in text and "SUM r=<ids>" in text and "LOD" in text and "DRP" in text
+    assert "DRP is a normal way to remove what is no longer needed" in text
+    assert "FLD keeps a stub; DRP does not" in text
     assert "never write block IDs" in TOOL_DESCRIPTION or "Do not write block IDs" in text
     listed = [l for l in text.splitlines() if l.startswith("- B-")]
     assert listed
@@ -164,6 +166,14 @@ def test_notice_lists_largest_foldable_blocks_and_leaves_protected_ones_out(stor
     assert not any(l.split()[1].split("..")[0].split(",")[0] in protected for l in listed), listed
     assert any("[tool call read_file] {\"path\": \"f0.py\"} -> contents of f0.py" in l for l in listed)  # call -> result first line
     assert all(len(l) < 200 for l in listed)
+
+
+def test_notice_does_not_equate_protected_blocks_with_no_candidates(store):
+    fill_session(store, pairs=0)
+    text = notices.build_notice(store, S, cfg(keep_users=1, keep_pairs=0), 900, WINDOW)
+    assert "No foldable blocks are listed right now" in text
+    assert "Some blocks may become foldable later" in text
+    assert "everything left is protected" not in text
 
 
 def test_strip_echo_only_valid_ids_at_the_start():

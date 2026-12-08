@@ -64,7 +64,7 @@ def test_schema_is_short_and_names_the_codes():
     desc = TOOL_SCHEMA["description"]
     assert TOOL_SCHEMA["name"] == "context_ops" and TOOL_SCHEMA["parameters"]["required"] == ["ops"]
     assert len(desc) < 1200
-    for word in ("FLD", "LOD", "DRP", "SUM", "..", "u=", "Protected"):
+    for word in ("FLD", "LOD", "DRP", "SUM", "..", "u=", "optional", "Protection"):
         assert word in desc
 
 
@@ -132,7 +132,7 @@ def test_protected_blocks_are_rejected(store):
     names = s.names(users)
     for protected in names[-3:]:
         out = s.ops("FLD %s nope" % protected)
-        assert "protected, cannot be changed" in out
+        assert "protected as the current or one of the last 2 real user messages" in out
     out = s.ops("FLD %s old user message folded" % names[0])
     assert "line 1 FLD applied" in out  # older user messages can be folded
     s2 = Session(store)
@@ -146,10 +146,54 @@ def test_protected_blocks_are_rejected(store):
     out = s2.ops("\n".join(outs))
     lines = out.splitlines()[1:6]
     assert [("applied" in l) for l in lines] == [True, True, False, False, False], out
-    assert all("protected, cannot be changed" in l for l in lines[2:])
+    assert all("one of the last 3 tool pairs of the running turn" in l for l in lines[2:])
+    assert "one of the last 3 tool pairs of the running turn" in lines[2]
 
 
-def test_drp_stub_user_request_and_original_rules(store):
+def test_protection_rejections_name_rules_group_blocks_and_explain_way_out(store):
+    messages = [{"role": "system", "content": "SYS", "message_uid": "system"}]
+    messages.extend({"role": "user", "content": "user %d" % i, "message_uid": "user-%d" % i}
+                    for i in range(3))
+    for i in range(4):
+        call = {"role": "assistant", "content": "", "message_uid": "call-%d" % i,
+                "tool_calls": [{"id": "tool-%d" % i, "type": "function", "function": {
+                    "name": "read_file", "arguments": "{}"}}]}
+        results = [{"role": "tool", "content": "result %d" % i, "message_uid": "result-%d" % i,
+                    "tool_call_id": "tool-%d" % i}]
+        if i == 2:  # parallel results still make one protected tool pair
+            results.append({"role": "tool", "content": "parallel result", "message_uid": "result-2b",
+                            "tool_call_id": "tool-2"})
+        messages.extend([call, *results])
+    running_call = {"role": "assistant", "content": "", "message_uid": "context-ops-call",
+                    "tool_calls": [{"id": "context-ops", "type": "function", "function": {
+                        "name": "context_ops", "arguments": "{}"}}]}
+    messages.append(running_call)
+    by_uid = mb.register_messages(store, S, messages)
+
+    def name(uid):
+        return block_id.encode(by_uid[uid])
+    ops = "\n".join((
+        "FLD %s system" % name("system"),
+        "FLD %s,%s users" % (name("user-1"), name("user-2")),
+        "FLD %s..%s pair" % (name("call-2"), name("result-2b")),
+        "FLD %s current call" % name("context-ops-call"),
+    ))
+
+    out = run_context_ops(store, S, {"ops": ops}, messages, config=EngineConfig(keep_users=1, keep_pairs=2),
+                          is_real_user_msg=real_user)
+
+    rejected = [line for line in out.splitlines() if " rejected:" in line]
+    assert len(rejected) == 4, out
+    assert "%s: the system prompt is never changed" % name("system") in rejected[0]
+    assert "%s, %s:" % (name("user-1"), name("user-2")) in rejected[1]
+    assert "current or one of the last 1 real user messages; fold it later" in rejected[1]
+    assert all(name(uid) in rejected[2] for uid in ("call-2", "result-2", "result-2b"))
+    assert "one of the last 2 tool pairs of the running turn" in rejected[2]
+    assert "fold them after more tool calls or in a later turn" in rejected[2]
+    assert "%s: the context_ops call in progress cannot be changed" % name("context-ops-call") in rejected[3]
+
+
+def test_drp_stub_and_originals_with_or_without_user_request(store):
     s = Session(store)
     pairs = big(s)
     names = s.names([pairs[0][0], pairs[0][1]])
@@ -159,16 +203,18 @@ def test_drp_stub_user_request_and_original_rules(store):
     userrows = [r for r in s.conv.rows if r["role"] == "user"]
     un = s.names(userrows)
     out = s.ops("DRP %s" % un[1])
-    assert "original block" in out and "u=" in out
-    out = s.ops("DRP %s u=%s" % (un[1], un[-1]))
+    assert "line 1 DRP applied" in out
+    out = s.ops("LOD %s" % un[1])
+    assert "line 1 LOD applied" in out and "followup 0" in out
+    out = s.ops("DRP %s u=%s" % (un[0], un[-1]))
     assert "line 1 DRP applied" in out
     injected = s.conv.user("steer text", injected=True)
     inj = s.names([injected])[0]
     old = s.names([pairs[1][0], pairs[1][1]])
     out = s.ops("DRP %s..%s u=%s" % (old[0], old[1], inj))
     assert "not a real user message" in out
-    assert not any(str(m.get("content")).startswith("[%s]" % un[1]) for m in s.request())  # gone, the file stays
-    assert store.info(block_id.decode(un[1])) is not None
+    assert not any(str(m.get("content")).startswith("[%s]" % un[0]) for m in s.request())  # gone, the file stays
+    assert store.info(block_id.decode(un[0])) is not None
 
 
 def test_sum_with_fake_summariser_and_stub_and_rejections(store):

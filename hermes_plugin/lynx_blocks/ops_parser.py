@@ -10,8 +10,7 @@ an :class:`block_id.IdRange`, resolved against the context by ticket 1014)::
 
     FLD <ids> <stub>                  fold; stub is required free text
     LOD <ids>                         load; nothing may follow the IDs
-    DRP <ids>                         drop a stub or summary
-    DRP <ids> u=<id>                  drop an original, u = the user block that asked for it
+    DRP <ids> [u=<id>]                drop any unprotected block; optional u identifies the real user who requested it
     SUM [c=<ids>] r=<ids> [<focus>]   summarize; r required, c optional, focus optional free text
 
 Long names ``FOLD LOAD DROP SUMMARIZE`` are case-insensitive aliases of the codes (codes are case-insensitive
@@ -28,8 +27,10 @@ from typing import List, Optional, Union
 
 try:
     from . import block_id
+    from .settings import DEFAULTS
 except ImportError:  # loaded as a top-level module (tests, loading by file path)
     import block_id
+    from settings import DEFAULTS
 
 CODES = ("FLD", "LOD", "DRP", "SUM")
 ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SUMMARIZE": "SUM"}
@@ -47,10 +48,10 @@ _USAGE = {
 class OpsLimits:
     """Configurable limits (defaults: 50 ops per call, 200 IDs per list, stub/focus target 500, hard limit 1500)."""
 
-    max_ops: int = 50
-    max_ids: int = 200  # items (IDs or ranges) per field; the limit on resolved blocks is applied by 1014
-    target_text: int = 500  # length the model is asked to keep stub/focus texts within
-    max_text: int = 1500  # hard limit: only longer texts are rejected
+    max_ops: int = DEFAULTS["ops"]["max_ops"]
+    max_ids: int = DEFAULTS["ops"]["max_ids"]  # items (IDs or ranges) per field; resolved blocks are limited later
+    target_text: int = DEFAULTS["ops"]["target_text"]  # length the model is asked to keep stub/focus texts within
+    max_text: int = DEFAULTS["ops"]["max_text"]  # hard limit: only longer texts are rejected
 
 
 DEFAULT_LIMITS = OpsLimits()

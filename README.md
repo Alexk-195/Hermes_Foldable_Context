@@ -1,7 +1,7 @@
-# Lynx agent: new context generation for agents
+# Lynx Blocks: persistent context trees for Hermes agents
 
-Exploration of a new way to build and manage the context given to an LLM in an agentic loop.
+Lynx Blocks is a Hermes Agent `ContextEngine` plugin that keeps conversation knowledge in a persistent, traceable tree. The active context is the tree frontier: `FLD` folds blocks into stubs, `SUM` creates summaries, `LOD` restores blocks, and `DRP` removes them from active context without deleting them.
 
-The context is continuously refactored and modified by hints the LLM returns together with each response, encoded in a short form.
+The main model applies operations immediately through the `context_ops` tool. Block content is stored in read-only Markdown files; SQLite stores IDs, metadata, references, and the operation log.
 
-Tooling: `./context.py` prints the project overview for agents (see `CLAUDE.md`). The `Lynx_Search_Agents` MCP server can search over open-source agent implementations for implementation details.
+Tooling: `./context.py` prints the project overview for agents (see `CLAUDE.md`). The `Lynx_Search_Agents` MCP server can search open-source agent implementations for implementation details.

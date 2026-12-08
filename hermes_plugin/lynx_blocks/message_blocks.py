@@ -314,33 +314,48 @@ def build_request(store, session, api_messages, conv_messages, *, known=None, tu
 # ---------------------------------------------------------------------------------------------------- protection
 
 def protected_blocks(conv_messages, by_uid, is_real_user_msg, keep_users=2, keep_pairs=3):
-    """Block numbers that ``context_ops`` must not change (ticket 1010 "Protected"; the system prompt is not a block).
+    """Map protected block numbers to their rule and next step (ticket 1021).
 
     * the current user message (newest real user row) and the ``keep_users`` real user rows before it;
     * the last ``keep_pairs`` tool pairs (assistant row with calls and its results) after the current user message;
       a call that is the newest row (the ``context_ops`` call being executed) is protected on top, not counted.
+    * a system row, if one is present in the input, is never changed.
     ``by_uid``: ``{message_uid: block}`` of the registered rows; ``is_real_user_msg``: Hermes' real-user test.
     """
-    prot = set()
+    prot = {}
 
-    def add(i):
+    def add(i, reason):
         uid = message_uid(conv_messages[i])
         if uid in by_uid:
-            prot.add(by_uid[uid])
+            prot[by_uid[uid]] = reason
 
-    real = [i for i, m in enumerate(conv_messages) if is_real_user_msg(m)]
+    for i, msg in enumerate(conv_messages):
+        if msg.get("role") == "system":
+            add(i, "the system prompt is never changed")
+    real = [i for i, m in enumerate(conv_messages) if m.get("role") == "user" and is_real_user_msg(m)]
     for i in real[-(keep_users + 1):] if keep_users >= 0 else []:
-        add(i)
+        if keep_users:
+            reason = "protected as the current or one of the last %d real user messages; fold it later" % keep_users
+        else:
+            reason = "protected as the current real user message; fold it later"
+        add(i, reason)
     start = real[-1] if real else -1
     pairs = [i for i in range(start + 1, len(conv_messages))
              if conv_messages[i].get("role") == "assistant" and conv_messages[i].get("tool_calls")]
     if pairs and pairs[-1] == len(conv_messages) - 1:  # the call being executed right now: always protected, not counted
-        add(pairs.pop())
+        current = pairs.pop()
+        calls = conv_messages[current].get("tool_calls") or ()
+        is_context_ops = any(_get(_get(call, "function"), "name") == "context_ops" for call in calls)
+        reason = ("the context_ops call in progress cannot be changed" if is_context_ops
+                  else "the tool call in progress cannot be changed")
+        add(current, reason)
     for i in pairs[-keep_pairs:] if keep_pairs > 0 else []:
-        add(i)
+        reason = "protected as one of the last %d tool pairs of the running turn; " \
+                 "fold them after more tool calls or in a later turn" % keep_pairs
+        add(i, reason)
         j = i + 1
         while j < len(conv_messages) and conv_messages[j].get("role") == "tool":
-            add(j)
+            add(j, reason)
             j += 1
     return prot
 

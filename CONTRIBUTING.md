@@ -54,6 +54,9 @@ Before reading a large file, print its outline: `scripts/outline.py [--all] [--n
 - **Start the dev Hermes** (in tmux session `hermes`; never the bare `hermes`):
   `cd /home/mint/hermes_dev && HERMES_HOME=/home/mint/.hermes_dev scripts/run-in-hermes-env python hermes`
   (`run-in-hermes-env` applies the worktree's own environment; the first call may sync it, about 1 minute).
+  **Resume the last session** (after a restart, same session and same database): append `-c` to the command above
+  (`... python hermes -c`; `hermes --resume <session id>` or `/resume` also work). Exit with `/exit`, kill only the dev gateway
+  (check `HERMES_HOME=/home/mint/.hermes_dev` in `/proc/<pid>/environ`) when `LYNX_BLOCKS_*` variables or plugin code changed.
   Dev `config.yaml` (`/home/mint/.hermes_dev/config.yaml`): `context.engine: lynx_blocks` plus the compaction
   settings from ticket 1010. Without provider credentials in `/home/mint/.hermes_dev` Hermes offers `hermes setup`
   and does not start a chat; answer `n` and set credentials up together with the user.
@@ -65,3 +68,33 @@ Before reading a large file, print its outline: `scripts/outline.py [--all] [--n
 - **Tests of the pure-logic modules in this repo** (need pytest, which only the Hermes test environment has):
   `cd /home/mint/lynx_agent && /home/mint/.hermes_dev/installs/*/test-environment/gen-*/venv/bin/python -m pytest -q`
   (`pytest.ini` points at `hermes_plugin/lynx_blocks/tests/`; `conftest.py` sets `LYNX_BLOCKS_DB` to a temp file).
+
+## lynx_blocks settings
+
+The plugin reads the machine-wide `~/.local/share/lynx_blocks/config.yaml` file. Set `LYNX_BLOCKS_CONFIG` to use a
+different config path; the file location is independent of `LYNX_BLOCKS_DB`. Environment values override file values,
+which override the defaults below. A missing file uses defaults; unknown keys, invalid values, and malformed files are
+logged and ignored. The running engine checks the file's modification time at session binding, before `select_context`
+and before each `context_ops` call, so edits take effect without a gateway restart.
+
+| File key | Environment override | Default | Purpose |
+|---|---|---:|---|
+| `db` | `LYNX_BLOCKS_DB` | `~/.local/share/lynx_blocks/lynx_blocks.db` | Database path; `blocks/` is stored alongside it. |
+| `cleanup_fraction` | `LYNX_BLOCKS_CLEANUP_FRACTION` | `0.65` | Cleanup-notice threshold; `0` disables notices. |
+| `emergency_fraction` | `LYNX_BLOCKS_EMERGENCY_FRACTION` | `0.90` | Emergency-folding threshold. |
+| `emergency_target` | `LYNX_BLOCKS_EMERGENCY_TARGET` | `0.50` | Target fill after emergency folding. |
+| `protect_users` | `LYNX_BLOCKS_PROTECT_USERS` | `2` | Previous real user messages protected from edits. |
+| `protect_pairs` | `LYNX_BLOCKS_PROTECT_PAIRS` | `3` | Newest tool pairs of the running turn protected from edits. |
+| `chars_per_token` | `LYNX_BLOCKS_CHARS_PER_TOKEN` | `4` | Characters per token in the engine's own fill estimate. |
+| `sum.model` | `LYNX_BLOCKS_SUM_MODEL` | main model | Model used for `SUM`; an override requires `allow_model_override`. |
+| `sum.provider` | `LYNX_BLOCKS_SUM_PROVIDER` | main provider | Provider used for `SUM`. |
+| `sum.timeout` | `LYNX_BLOCKS_SUM_TIMEOUT` | `120` seconds | `SUM` call timeout. |
+| `sum.max_tokens` | `LYNX_BLOCKS_SUM_MAX_TOKENS` | `2000` | Maximum `SUM` output tokens. |
+| `sum.stub` | `LYNX_BLOCKS_SUM_STUB` | `false` | Use the development placeholder summariser. |
+| `ops.max_ops` | — | `50` | Operations accepted per `context_ops` call. |
+| `ops.max_ids` | — | `200` | IDs or ranges accepted per field. |
+| `ops.target_text` | — | `500` | Recommended stub/focus length in characters. |
+| `ops.max_text` | — | `1500` | Hard stub/focus length limit in characters. |
+
+`LYNX_BLOCKS_DB` only selects the database path; it does not relocate the config file. The same keys and defaults are
+shown in `hermes_plugin/lynx_blocks/config.example.yaml`.

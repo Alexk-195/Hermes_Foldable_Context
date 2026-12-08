@@ -13,9 +13,9 @@ session in `CONTRIBUTING.md`.
 - Collect observed model mistakes (wrong IDs, over-folding, reload loops) for the next round.
 
 ## Acceptance Criteria
-- [ ] One documented long session in the result file, with the report output
-- [ ] The tree of that session can be printed and every stub walked down to its originals
-- [ ] List of observed problems and proposed follow-up tickets
+- [x] One documented long session in the result file, with the report output
+- [x] The tree of that session can be printed and every stub walked down to its originals
+- [x] List of observed problems and proposed follow-up tickets
 
 ## Related Tickets
 - Blocks: -

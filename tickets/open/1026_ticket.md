@@ -15,10 +15,10 @@ operations table.
   stub, DRP does not) and the tests.
 
 ## Acceptance Criteria
-- [ ] DRP of an unprotected original without `u=` is applied and the block stays loadable (test)
-- [ ] DRP with `u=` makes the block unloadable; an invalid `u=` is rejected (tests)
-- [ ] Protected blocks and incomplete tool pairs are still rejected (tests)
-- [ ] All existing tests still pass
+- [x] DRP of an unprotected original without `u=` is applied and the block stays loadable (test)
+- [x] DRP with `u=` makes the block unloadable; an invalid `u=` is rejected (tests)
+- [x] Protected blocks and incomplete tool pairs are still rejected (tests)
+- [x] All existing tests still pass
 
 ## Notes
 - Simple ticket: handed to the dev Hermes agent (delegation rule in 1010), after 1021.

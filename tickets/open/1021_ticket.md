@@ -19,9 +19,9 @@ rule applies or when the block can be changed, so the model may retry at once or
 - Same wording in the cleanup notice where it lists foldable blocks, if it mentions protected ones.
 
 ## Acceptance Criteria
-- [ ] Each protection rule has its own message naming the rule and the way out (tests for all four)
-- [ ] The case of op 339 gives the tool-pair message (test)
-- [ ] All existing tests still pass
+- [x] Each protection rule has its own message naming the rule and the way out (tests for all four)
+- [x] The case of op 339 gives the tool-pair message (test)
+- [x] All existing tests still pass
 
 ## Related Tickets
 - Blocks: none

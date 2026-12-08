@@ -25,4 +25,6 @@ file:./tickets/done/1015_ticket.md:# Ticket 1015: Context engine: rendering, con
 file:./tickets/done/1015_ticket_result.md:# Ticket 1015 Result
 file:./tickets/done/1016_ticket.md:# Ticket 1016: Compaction: compress() ladder, durable commit, overflow and hygiene
 file:./tickets/done/1016_ticket_result.md:# Ticket 1016 Result
+file:./tickets/done/1017_ticket.md:# Ticket 1017: Fill-level notices, cleanup trigger and SUM via ctx.llm
+file:./tickets/done/1017_ticket_result.md:# Ticket 1017 Result
 

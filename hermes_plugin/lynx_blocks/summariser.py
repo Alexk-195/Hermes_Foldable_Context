@@ -14,6 +14,11 @@ hung provider call must not hang the tool); an abandoned worker finishes on its 
 import concurrent.futures
 import logging
 
+try:
+    from .settings import DEFAULTS
+except ImportError:  # loaded as a top-level module (tests, loading by file path)
+    from settings import DEFAULTS
+
 log = logging.getLogger("lynx_blocks.summariser")
 
 SUM_SYSTEM_PROMPT = (
@@ -47,7 +52,8 @@ class LlmSummariser:
     """Callable for SUM. ``llm``: object with ``complete`` or a zero-argument callable returning one (resolved at call
     time, so a late-bound host handle works). ``on_usage(result, input_chars, seconds)`` records the usage row."""
 
-    def __init__(self, llm, *, model=None, provider=None, timeout=120.0, max_tokens=2000, on_usage=None):
+    def __init__(self, llm, *, model=None, provider=None, timeout=DEFAULTS["sum"]["timeout"],
+                 max_tokens=DEFAULTS["sum"]["max_tokens"], on_usage=None):
         self._llm = llm
         self.model = model or None
         self.provider = provider or None

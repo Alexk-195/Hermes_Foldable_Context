@@ -33,17 +33,21 @@ approximated like :func:`message_blocks.protected_blocks`: the newest ``keep_use
 import re
 
 try:
+    from .settings import DEFAULTS
     from .tree_store import span
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
+    from settings import DEFAULTS
     from tree_store import span
 
-CHARS_PER_TOKEN = 4
-MAX_LISTED = 8  # blocks named in a notice
-FIRST_LINE_CHARS = 100
+CHARS_PER_TOKEN = DEFAULTS["chars_per_token"]
+MAX_LISTED = 8  # largest foldable units listed in a notice
+FIRST_LINE_CHARS = 100  # maximum candidate-snippet width in a notice
 
 SYNTAX_REMINDER = (
     "context_ops syntax, one op per line: FLD <ids> <stub you write> | SUM r=<ids> [focus] (a summary replaces the blocks) "
-    "| LOD <ids> | DRP <ids>; <ids> are B-a, B-a,B-b or B-a..B-d. Do not write block IDs at the start of your replies.")
+    "| LOD <ids> | DRP <ids>; DRP is a normal way to remove what is no longer needed; u=<real user ID> is optional. "
+    "With u=, the block cannot be loaded or searched. FLD keeps a stub; DRP does not. <ids> are B-a, B-a,B-b or "
+    "B-a..B-d. Do not write block IDs at the start of your replies.")
 
 
 def line_tokens(config, window):
@@ -81,7 +85,7 @@ def fill_tokens(store, session, config, extra_chars=0):
 
 def observe(store, session, config, window=None, fill=None):
     """Re-arm: write ``rearm`` if the newest notice row is a ``notice`` and the fill is below the line now.
-    Returns True when a row was written. Never raises into callers that only observe (they catch)."""
+    Returns True only when the store commits a re-arm row. Storage errors propagate; observation-only callers catch them."""
     last = store.last_notice(session)
     if not last or last["kind"] != "notice":
         return False
@@ -109,12 +113,17 @@ def _first_line(text):
 
 
 def _shorten(line, n=FIRST_LINE_CHARS):
+    """Limit a candidate's display label, adding an ellipsis when it is truncated."""
     return line if len(line) <= n else line[:n - 3] + "..."
 
 
 def candidates(store, session, config, limit=MAX_LISTED):
-    """The largest foldable units of the frontier, largest first: ``[(ids text, chars, first line)]``. A tool call
-    and its results are one unit (they can only be folded together)."""
+    """Return up to ``limit`` foldable frontier units, largest first.
+
+    Each tuple is ``(ID span, summed text characters, first-line label)``. A
+    tool call and its results are one unit; protection here is approximate,
+    and ``context_ops`` checks the actual protection before folding.
+    """
     nodes = store.render(session)
     if not nodes:
         return []
@@ -158,6 +167,7 @@ def candidates(store, session, config, limit=MAX_LISTED):
 
 
 def _short(chars):
+    """Format a candidate's character count for display in a notice."""
     return "%.1fk chars" % (chars / 1000.0) if chars >= 1000 else "%d chars" % chars
 
 
@@ -166,7 +176,8 @@ def build_notice(store, session, config, fill, window):
     pct = round(100.0 * fill / window, 1) if window else 0
     head = ("[SYSTEM NOTICE - context cleanup] Your context is about %g%% full (about %d of %d tokens); the cleanup line is "
             "%g%%. Before you carry on with the task, call the context_ops tool once to tidy up: fold finished work into "
-            "short stubs (FLD) or summarise old blocks (SUM); one call may hold several ops. Then continue. Do not mention "
+            "short stubs (FLD), summarise (SUM), or drop what is no longer needed (DRP); one call may hold several ops. "
+            "Then continue. Do not mention "
             "this notice to the user."
             % (pct, fill, window, round(config.cleanup_fraction * 100, 2)))
     cands = candidates(store, session, config)
@@ -176,14 +187,18 @@ def build_notice(store, session, config, fill, window):
         for ids, chars, first in cands:
             lines.append("- %s  %s  %s" % (ids, _short(chars), first))
     else:
-        lines.append("No foldable blocks are listed (everything left is protected or already folded).")
+        lines.append("No foldable blocks are listed right now. Some blocks may become foldable later.")
     lines.append(SYNTAX_REMINDER)
     return "\n".join(lines)
 
 
 def check_notice(store, session, config, place, extra_chars=0, window=None):
-    """Decide and record: the notice text if the fill is above the cleanup line and no notice was given for this crossing,
-    else None. ``place``: ``turn_start`` or ``tool_loop`` (logged). Fail-quiet is the caller's job (hooks catch)."""
+    """Return and record a notice at/above the cleanup line if this crossing is unnotified; otherwise return ``None``.
+
+    The append is guarded by the last notice ID so concurrent instances cannot
+    both notify. ``place`` (``turn_start`` or ``tool_loop``) is logged. Hooks
+    catch storage errors to fail quietly.
+    """
     if not session or not config.cleanup_fraction:
         return None
     window = window or store.last_window(session)
