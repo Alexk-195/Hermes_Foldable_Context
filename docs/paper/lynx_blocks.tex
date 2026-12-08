@@ -1,0 +1,635 @@
+% @file_purpose LaTeX source of the lynx_blocks paper (the method implemented in tickets 1000-1050); built to lynx_blocks.pdf with latexmk -pdf
+% @keywords lynx_blocks knowledge blocks context_ops FLD LOD DRP SUM Hermes ContextEngine agent context compaction tree frontier fold stub summary abstract evaluation
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+\setlength{\emergencystretch}{3em}
+\usepackage[htt]{hyphenat}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  framesep=4pt,
+  xleftmargin=6pt,
+  xrightmargin=6pt,
+  backgroundcolor=\color{black!4}
+}
+
+\titleformat{\section}{\Large\bfseries}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.8em}{}
+\setlist{nosep,leftmargin=1.4em}
+
+\title{\textbf{Context the Model Edits Itself:\\
+Persistent, Traceable Knowledge Blocks for Long-Running Agent Sessions}}
+\author{AlexK\\ \small with AI agents (Claude, Hermes)}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Long-running agent sessions on a cheap model hit the context window, and the standard remedy --- automatic,
+lossy compaction by a separate model call --- throws away exactly the structure the agent still needs, with no
+trace of what was removed. We present \emph{lynx\_blocks}, a context engine for the Hermes Agent harness in
+which the model edits its own context through a small tool, \texttt{context\_ops}, using short line-based
+operations on a persistent, append-only tree of \emph{knowledge blocks}. Nothing is ever deleted: folds and
+summaries move the context frontier up the tree, loads bring content back down, and every operation, applied
+or rejected, is recorded. The tree lives in SQLite with read-only content files; block IDs are typo-safe.
+We describe the method, the DSL, the storage invariants, the rendering and protection rules, and the emergency
+machinery (fill-level notices, in-loop folds, abstracts of large leaves) that keeps a session alive inside tool
+loops. We report measurements from two live runs: a 95-minute session with gpt-6-luna (299 provider calls,
+23.59M prompt tokens, 92.4\% served from cache) and a run on Inkling 2 Small served by Prime Intellect on the
+flex tier, including verified flex pricing. We also report what failed: reasoning models silently consuming
+abstract budgets, echoed block IDs, and a three-attempt compression cap that left tool loops uncontrolled
+until fixed. Limits and open questions are stated explicitly; no A/B comparison against the unmodified harness
+exists yet.
+\end{abstract}
+
+\tableofcontents
+
+\section{Introduction}
+
+An agent session that never ends is a plausible working mode for a coding assistant on a cheap model: the
+session accumulates tool results, file reads and reasoning, and the task is only \emph{modified} over time,
+never finished. Two properties of current harnesses make this mode expensive or fragile. First, the context
+window is finite, so something must give. Second, the standard remedy --- automatic compaction, in which a
+separate model call rewrites the history into a shorter summary --- is lossy in an uncontrolled way: the
+summary is written by a model that does not know what the next turn will need, nothing records what the
+summary replaced, and the individual facts are unrecoverable afterwards.
+
+The idea behind lynx\_blocks is different: \emph{the model edits its own context}. The context given to the
+model at every request is the \emph{frontier} of a persistent tree of knowledge blocks. Leaves are the
+original messages (user, assistant, tool). Inner nodes are fold stubs and summaries over their children.
+The model moves the frontier with short operations on a \texttt{context\_ops} tool: fold blocks into a stub
+(\texttt{FLD}), load content back (\texttt{LOD}), drop a block from the context (\texttt{DRP}), or summarise
+blocks (\texttt{SUM}). Operations are executed immediately and recorded, applied or rejected. Nothing is ever
+deleted from the store; a dropped block stays loadable. The engine that decides what is shown and what is
+stored is a Hermes Agent \emph{ContextEngine} plugin, so the mechanism is swappable and the host harness
+remains in charge of everything else (provider calls, tools, sessions, cache policy).
+
+This paper describes the method as implemented and measured in tickets 1000--1050 of the lynx\_blocks
+project. All numbers come from ticket results or from read-only queries of the run databases; we do not
+report numbers we did not measure. Section~\ref{sec:related} surveys how other harnesses compact context.
+Section~\ref{sec:method} presents the method. Section~\ref{sec:impl} describes the implementation.
+Section~\ref{sec:eval} reports the live evaluation. Section~\ref{sec:limits} states the limits honestly.
+Section~\ref{sec:conclusion} concludes.
+
+\section{Related work}
+\label{sec:related}
+
+We surveyed how six open-source agent harnesses manage or compact context, using the Lynx index as the
+source of evidence (file, line, UID; tickets 1001--1003). Table~\ref{tab:harnesses} summarises the findings.
+Three cross-cutting results shaped the design.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Harness & Rating (1--5) & Integration & Effort estimate \\
+\midrule
+opencode    & 2 & plugin (\texttt{context}/\texttt{compaction} hooks) & 600--900 LOC TS \\
+Hermes Agent& 2 & plugin (\texttt{ContextEngine.select\_context})     & not estimated \\
+Cline       & 2 & plugin (optional 100--200 LOC core patch)           & 700--1000 LOC TS \\
+fantasy\_lib& 2 & library, no change                                  & 1100--1400 LOC \\
+Crush       & 3 & fork (\texttt{PrepareStep})                        & 800--900 LOC Go \\
+Codex       & 4 & fork (\texttt{ContextManager::apply\_block\_ops})   & 1600--2000 LOC Rust \\
+\bottomrule
+\end{tabular}
+\caption{Harness survey for hosting a block-ops context engine (ticket 1001). Ratings are the survey's
+integration-ease scores; Hermes Agent was chosen for its dedicated, swappable \texttt{ContextEngine} slot and
+Python codebase.}
+\label{tab:harnesses}
+\end{table}
+
+\textbf{Ops as a tool call, not as text.} Four of the surveyed harnesses (opencode, Hermes Agent, Cline,
+fantasy\_lib) offer no clean place to strip an operations block from a finished assistant message before it
+is stored, and op text streamed to the UI is undesirable. Sending the operations as the argument of a
+registered \texttt{context\_ops} tool avoids both problems while keeping the token cost of the DSL low
+(ticket 1001).
+
+\textbf{Built-in auto-compaction gets in the way.} In every harness we analysed, the built-in compaction
+measures the (mostly unfolded) history and may summarise the block structure away. It must be switched off,
+its threshold raised, or the plugin must wrap it. For Hermes Agent, ticket 1002 traced \emph{every}
+compaction path --- gateway hygiene, turn-start preflight, pre-API pressure check, post-tool check, overflow
+recovery, idle and cache-edge compaction, manual \texttt{/compress} --- to a single funnel,
+\texttt{agent.\_compress\_context} $\rightarrow$ \texttt{conversation\_compression.compress\_context}
+$\rightarrow$ \texttt{agent.context\_compressor.compress(...)}. With \texttt{context.engine} set to the
+plugin, no layer can summarise the block structure behind the engine's back; the triggers stay in the host,
+and the real risk is a \texttt{compress()} that shrinks nothing (the host then fails the turn with
+\texttt{compression\_exhausted} and the gateway auto-resets the session). For OpenCode, ticket 1003 showed
+that \texttt{compaction.auto: false} disables auto compaction, overflow recovery and background precompute
+together, and that a plugin cannot veto a due compaction --- only replace its summary via the
+\texttt{compaction} hook.
+
+\textbf{Rendering must be deterministic.} The transform runs per request (in some harnesses several times);
+any non-determinism breaks the prompt cache on every turn (ticket 1001).
+
+\subsection{Summarisation-based compaction in general}
+
+The default compaction strategy in all surveyed harnesses is summarisation: a model call rewrites the
+history, the originals are archived or discarded, and the session continues from the summary. This is simple
+and robust, and it is what lynx\_blocks uses as a \emph{fallback} inside its emergency folds (headline
+stubs) and as a first-class operation (\texttt{SUM}). The differences are: summaries in lynx\_blocks are
+\emph{blocks in a tree} with explicit source edges, not replacements without provenance; the model decides
+\emph{what} to summarise and \emph{when}; and the originals are never deleted, so a summary can always be
+checked or expanded. We are not aware of prior work that gives the model line-based, immediate, recorded
+context-editing operations on a persistent block tree inside a production agent harness.
+
+\section{Method}
+\label{sec:method}
+
+\subsection{Knowledge blocks and the tree}
+
+A \emph{knowledge block} is an immutable unit of content with a machine-wide unique ID. Blocks have a
+\emph{kind}: \texttt{leaf} (an original message: user, assistant, tool), \texttt{fold} (a stub over children,
+created by \texttt{FLD} or by the emergency ladder), \texttt{summary} (a model-written summary over children,
+created by \texttt{SUM}), \texttt{loaded} (a load result materialised by \texttt{LOD}), and \texttt{abstract}
+(a model-written abstract of one large leaf, created by a background worker). Edges record provenance:
+\texttt{fold} (stub over children), \texttt{summary} (summary over sources), \texttt{context} (extra
+read-only background blocks of a \texttt{SUM} call), \texttt{loaded\_from} (loaded block to its source),
+\texttt{authorised\_by} (an op authorising a structural change), and \texttt{abstract\_of} (abstract to its
+leaf). The context shown to the model at each request is the \emph{frontier} of this tree: the set of
+visible blocks. \texttt{FLD} and \texttt{SUM} move the frontier up the tree; \texttt{LOD} brings content back
+down as \texttt{loaded} blocks; \texttt{DRP} removes a block from the frontier (marked \texttt{dropped} in
+the store, never erased). The frontier is versioned per operation, so every state of the context can be
+reconstructed.
+
+Figure~\ref{fig:tree} shows a small tree before and after a \texttt{FLD} and a \texttt{SUM}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  leaf/.style={draw, rounded corners=2pt, fill=black!4, inner sep=3pt},
+  inner/.style={draw, thick, rounded corners=2pt, fill=black!12, inner sep=3pt},
+  frontier/.style={draw, dashed, inner sep=6pt},
+  >={Stealth[length=2mm]},
+  level distance=1.35cm,
+  sibling distance=0.15cm,
+  edge from parent/.style={draw, ->}
+]
+% BEFORE
+\begin{scope}
+\node[leaf] (u) {B-1 user};
+\node[leaf, right=0.1cm of u] (a) {B-2 asst};
+\node[leaf, right=0.1cm of a] (t) {B-3 tool 32k};
+\node[leaf, right=0.1cm of t] (a2) {B-4 asst};
+\node[leaf, right=0.1cm of a2] (t2) {B-5 tool 25k};
+\node[leaf, right=0.1cm of t2] (a3) {B-6 asst};
+\node[draw, dashed, fit=(u)(a)(t)(a2)(t2)(a3), label=below:{frontier (before)}] {};
+\node[above=0.25cm of a2] {\textbf{before}};
+\end{scope}
+% AFTER
+\begin{scope}[shift={(0,-4.2)}]
+\node[inner] (s) {B-9 SUM 210c}
+  child[sibling distance=2.6cm] {node[inner] (f) {B-8 FLD 130c}
+    child[sibling distance=1.5cm] {node[leaf] {B-2 asst}}
+    child[sibling distance=1.5cm] {node[leaf] {B-3 tool}}}
+  child[sibling distance=2.6cm] {node[inner] {B-7 FLD 120c}
+    child[sibling distance=1.5cm] {node[leaf] {B-4 asst}}
+    child[sibling distance=1.5cm] {node[leaf] {B-5 tool}}}
+  child[sibling distance=1.5cm] {node[leaf] (u2) {B-1 user}};
+\node[leaf, right=1.6cm of s] (a6) {B-6 asst};
+\node[draw, dashed, fit=(s)(a6), label=below:{frontier (after FLD + SUM)}] {};
+\node[above=0.25cm of s] {\textbf{after}};
+\end{scope}
+\end{tikzpicture}
+\caption{A small tree before and after two operations. \texttt{FLD B-2,B-3} and \texttt{FLD B-4,B-5} replace
+the leaves with stubs B-8 and B-7 on the frontier; \texttt{SUM r=B-7,B-8} replaces both stubs with the
+summary B-9. The first real user message (B-1) and the newest assistant message (B-6) stay on the frontier.
+The leaves remain in the store and stay loadable with \texttt{LOD}.}
+\label{fig:tree}
+\end{figure}
+
+\subsection{The \texttt{context\_ops} tool and its DSL}
+
+The model edits its context by calling the \texttt{context\_ops} tool with one argument, a string of
+operations, one per line. Operations execute immediately, in order, inside one transaction per call; a
+rejected operation changes nothing and does not stop the others. The result of the call states one line per
+operation (\texttt{line N CODE applied} / \texttt{line N CODE rejected: reason}) and, for an applied
+\texttt{LOD}, the size loaded. Table~\ref{tab:ops} lists the operations.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}llp{7.2cm}@{}}
+\toprule
+Op & Arguments & Effect \\
+\midrule
+\texttt{FLD} & \texttt{ids [focus]} & Replace the blocks by one stub; the focus becomes the stub text
+(recommended $\le$ 500 chars, hard limit 1500). Group folds of stubs are allowed. \\
+\texttt{LOD} & \texttt{ids [r=ids]} & Load content back. Whole blocks, ranges \texttt{B-a..B-d}, and line
+ranges \texttt{B-x:<from>-<to>} / \texttt{B-x:<from>-}. A range already in the context is not loaded twice;
+\texttt{replace=} (alias \texttt{r=}) drops the old copy in the same op. \\
+\texttt{DRP} & \texttt{ids [u=id]} & Remove blocks from the context. \texttt{u=} marks a block the user asked
+to forget; only then is it no longer loadable. Tool call and result must be handled together. \\
+\texttt{SUM} & \texttt{r=ids [c=ids] [focus]} & Summarise the \texttt{r=} blocks with the SUM model; the
+optional \texttt{c=} blocks are read as background only. The summary replaces the sources on the frontier and
+is appended with the source IDs. \\
+\bottomrule
+\end{tabular}
+\caption{The four operations of the DSL (tickets 1010, 1013--1017, 1020, 1026). One operation per line;
+three-letter codes; IDs only, no paths or content selectors.}
+\label{tab:ops}
+\end{table}
+
+Rejection messages are exact and actionable; examples observed live (ticket 1018):
+
+\begin{lstlisting}
+FLD ... rejected: B-TKZ, B-TMX: protected, cannot be changed
+FLD ... rejected: ... protected as one of the last 3 tool pairs of the
+         the running turn; fold them after more tool calls or in a later turn
+LOD B-Z1,B-3E1 rejected: too large to load: 85433 characters ...
+SUM ... rejected: line 1: focus has 896 characters, limit 500; shorten it
+DRP B-5D1 u=B-5NG rejected: tool call and result must be handled together,
+         B-4YZ missing in DRP
+\end{lstlisting}
+
+The protection rules (Section~\ref{sec:protection}) and the limits are enforced by the engine, not by the
+model's discipline: a protected block cannot be folded, dropped or summarised, whatever the model writes.
+
+\subsection{Typo-safe block IDs}
+\label{sec:ids}
+
+Block IDs are \texttt{B-} + Crockford Base32 + one Luhn mod 32 check character, allocated from the SQLite
+\texttt{rowid} of the machine-wide database (default \texttt{\textasciitilde{}/.local/share/lynx\_blocks/lynx\_blocks.db};
+\texttt{LYNX\_BLOCKS\_DB} overrides). IDs are unique for the whole computer, shared by all sessions,
+profiles and \texttt{HERMES\_HOME}s. The check character makes a typo'd ID detectably invalid instead of
+silently addressing the wrong block --- important because IDs are also how the model refers to blocks.
+Live evidence (ticket 1023): in a gpt-6-luna session, 172 discarded bare-ID markers were logged, only 11 of
+them carrying a valid check character --- the model \emph{invents} plausible-looking next IDs. This motivated
+both the strict validation and the echo-stripping rendering (Section~\ref{sec:rendering}).
+
+\subsection{Storage: read-only files, append-only SQLite}
+\label{sec:storage}
+
+Every block is stored exactly once as a read-only Markdown file \texttt{<db stem>.blocks/<ID>.md} next to
+the database, containing only its content (ticket 1033: one blocks directory per database; on first open
+after the upgrade, files of this database's blocks are copied --- never moved --- from a legacy shared
+\texttt{blocks/} folder). The SQLite database holds IDs, kinds, edges, frontier versions, operations (also
+rejected ones, with their reasons), usage rows, commits and notices --- but no content. The database is the
+\emph{only} source of truth; engine instances keep no context state, so any process can reconstruct the
+frontier from the database alone. The schema enforces append-only behaviour with triggers: rows are never
+updated or deleted; state changes (folded, dropped, summarised) are new rows. Write order for a new block is:
+reserve the number, write the file, one short transaction for the rows. Ops are logged before and after
+execution, so a crash mid-op leaves a trace, never a half-written block visible on the frontier.
+
+\subsection{Protection rules}
+\label{sec:protection}
+
+Five kinds of content cannot be edited by the model, enforced at op time (tickets 1010, 1021):
+\begin{itemize}
+\item the system prompt;
+\item the current and the last $N$ real user messages ($N=2$ by default, \texttt{protect\_users});
+\item the newest $K$ tool pairs of the running turn ($K=3$ by default, \texttt{protect\_pairs}) --- a tool
+call and its result are always handled together and never split;
+\item the \texttt{context\_ops} call in progress;
+\item a tool call and its result must be folded, dropped or summarised together or not at all.
+\end{itemize}
+Rejection messages name the rule and the way out (ticket 1021), e.g.\ \texttt{protected as one of the last 3
+tool pairs of the running turn; fold them after more tool calls or in a later turn}.
+
+\subsection{Rendering and echo stripping}
+\label{sec:rendering}
+
+How block IDs are rendered into messages affects what the model imitates. Three styles were measured in
+scripted dev sessions (ticket 1023, gpt-6-luna, reasoning medium, identical task, one fresh session per
+variant; a second session for \texttt{tools\_only}):
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Variant & Assistant outputs & Tool-call turns & Echo rate \\
+\midrule
+\texttt{prefix} (previous default) & 82 & 81 & 40.2\% of outputs (40.7\% of turns) \\
+\texttt{suffix} & 46 & 45 & 45.7\% of outputs \\
+\texttt{tools\_only} (session 1) & 44 & 43 & 0\% \\
+\texttt{tools\_only} (session 2) & 52 & 51 & 0\% \\
+\bottomrule
+\end{tabular}
+\caption{Echo-rate measurement of the three ID renderings (ticket 1023). \texttt{tools\_only} renders IDs on
+user and tool messages, stubs and summaries, but not on assistant messages; it is the default since.}
+\label{tab:echo}
+\end{table}
+
+The \texttt{suffix} form was worse than \texttt{prefix}: the echoed suffix marker (U+27E6/U+27E7 angle brackets around the ID) is not recognised by
+Hermes as a bare marker, so it was stored and shown. With \texttt{tools\_only} the model has no pattern of
+its own messages to copy, and 0 echoes occurred in 94 tool-call turns, while the model addressed every block
+it needed (47 applied FLDs across the two sessions; all 14 rejections were the $K{=}3$ protection, which the
+prompt invites). Additionally, \texttt{strip\_echo} removes any ID-shaped tag (real or invented) at the
+start or end of assistant text before it is stored or shown.
+
+\subsection{Fill level, notices and the emergency machinery}
+
+The engine estimates the fill level of the window itself (characters per token, default 4) and compares it
+against configurable lines: \texttt{cleanup\_fraction} (default 0.65; above it the model gets a cleanup
+notice) and \texttt{emergency\_fraction} (default 0.90; above it the engine folds the oldest unprotected
+blocks itself). Notices fire once per crossing and re-arm only when the fill falls below the line; with
+\texttt{notice\_step} (default 0.10 of the window) a notice repeats at each further step, worded more
+urgently each time (\texttt{reminder 1}, \texttt{URGENT ... Do not read or fetch anything else first}), and
+the largest foldable blocks are listed in every notice (ticket 1022). Above the emergency line,
+\texttt{select\_context} folds the oldest unprotected units before each request is built --- inside tool
+loops, not only at turn start --- bringing the size back to \texttt{emergency\_target} (default 0.50)
+(ticket 1022). Emergency folds are summaries written by the SUM model where possible, with a deterministic
+headline-list stub as fallback; the first real user message (the task) is kept and passed as background to
+every summary call (ticket 1024). Large leaves ($>$ 5000 chars) get a model-written \emph{abstract} in the
+background after registration; stubs, notices, DRP results and emergency summary inputs use the abstract when
+present (ticket 1025). Budgets are sized for mandatory-reasoning models (tickets 1035/1036): SUM
+\texttt{max\_tokens} 8000, abstract 4000, doubled after a no-text failure up to 16000; abstracts are capped
+at \texttt{abstract.max\_chars} (default 1500) with one shorten retry, then a cut at a sentence or line
+boundary.
+
+\subsection{The request pipeline}
+
+Figure~\ref{fig:pipeline} shows how the engine sits inside a Hermes request.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small, node distance=0.55cm and 0.7cm,
+  box/.style={draw, rounded corners=2pt, inner sep=5pt, align=center},
+  store/.style={draw, cylinder, shape border rotate=90, aspect=0.22, inner sep=5pt, align=center},
+  >={Stealth[length=2mm]}
+]
+\node[box] (hermes) {Hermes Agent\\ (turn assembly)};
+\node[box, right=of hermes] (select) {\texttt{select\_context}\\ (engine)};
+\node[box, right=of select] (render) {render\\ (\texttt{tools\_only},\\ echo strip)};
+\node[box, right=of render] (llm) {provider\\ call};
+\node[store, below=1.0cm of select] (db) {SQLite\\ + block files};
+\node[box, below=1.0cm of render] (ops) {\texttt{context\_ops}\\ tool call};
+
+\draw[->] (hermes) -- (select);
+\draw[->] (select) -- (render);
+\draw[->] (render) -- (llm);
+\draw[->] (select) -- (db);
+\draw[<->] (ops) -- (db);
+\draw[->] (llm.south) |- (ops.east);
+\draw[->] (ops.north) -- ++(0,0.35) -| (select.south east);
+\node[below=0.15cm of llm, align=center, font=\footnotesize] {notices appended to\\ tool results / user msg};
+\end{tikzpicture}
+\caption{Request pipeline. Hermes assembles the request; the engine's \texttt{select\_context} folds above
+the emergency line (request-only), renders the frontier (deterministic, cache-stable when nothing changed),
+and appends the fill level as a notice when needed. The model answers with at most one tool call; a
+\texttt{context\_ops} call is executed immediately against the store and its result is fed back into the
+next request. Ops and usage are logged; nothing is deleted.}
+\label{fig:pipeline}
+\end{figure}
+
+\section{Implementation}
+\label{sec:impl}
+
+\textbf{Plugin shape.} lynx\_blocks is a Hermes Agent \emph{ContextEngine} plugin
+(\texttt{hermes\_plugin/lynx\_blocks/}). It implements \texttt{select\_context} (request-only rendering and
+frontier diff), \texttt{compress} (the emergency ladder, durable commit at turn start), hooks
+(\texttt{pre\_llm\_call} for notices on user messages, \texttt{transform\_tool\_result} for in-loop notices
+and the re-read hint, \texttt{transform\_llm\_output} for echo stripping), and the \texttt{context\_ops}
+tool with its schema and description. Hermes itself is unmodified; every compaction path of the host ends in
+the engine's \texttt{compress()} (ticket 1002), and the engine's own in-loop fold runs before Hermes'
+pre-API pressure check so that Hermes' shared three-attempt budget is not consumed (ticket 1022).
+
+\textbf{Flex tier on OpenRouter (ticket 1041).} The dev Hermes runs on
+\texttt{thinkingmachines/\allowbreak inkling-2-small} via OpenRouter with \texttt{agent.service\_tier: flex}; the
+request carries top-level \texttt{service\_tier: "flex"} only for providers that list a flex endpoint (an
+OpenRouter endpoint lookup, cached 24 h); for a response served on flex the cost is taken from
+OpenRouter's own \texttt{usage.cost}. No first-party OpenAI flex, no TUI surface; flex is config-only.
+
+\textbf{Settings (tickets 1019, 1050).} Machine-wide YAML at
+\texttt{\textasciitilde{}/.local/share/lynx\_blocks/config.yaml} (\texttt{LYNX\_BLOCKS\_CONFIG} selects
+another path). Environment overrides file, file overrides defaults; unknown keys, invalid values and
+malformed files are logged and ignored; edits take effect without a restart (mtime check at session binding,
+before \texttt{select\_context} and before each \texttt{context\_ops} call). The file is read with PyYAML
+only; a missing file needs no PyYAML; without PyYAML and with a file present, exactly one error is logged
+and defaults plus environment are used (ticket 1050). A missing file uses defaults. Key settings and
+defaults: \texttt{cleanup\_fraction} 0.65, \texttt{emergency\_fraction} 0.90, \texttt{emergency\_target}
+0.50, \texttt{notice\_step} 0.10, \texttt{emergency\_in\_loop} true, \texttt{protect\_users} 2,
+\texttt{protect\_pairs} 3, \texttt{chars\_per\_token} 4, \texttt{id\_style} \texttt{tools\_only},
+\texttt{sum.max\_tokens} 8000, \texttt{abstract.max\_tokens} 4000, \texttt{abstract.max\_chars} 1500,
+\texttt{abstract.min\_chars} 5000, \texttt{emergency.time\_budget} 90 s, \texttt{emergency.loop\_budget}
+30 s, \texttt{emergency.chunk\_tokens} 30000, \texttt{emergency.parallel} 3, \texttt{emergency.keep\_task}
+true. \texttt{ops.max\_ops} 50, \texttt{ops.max\_ids} 200, \texttt{ops.max\_text} 1500.
+
+\textbf{Reporting and instruments.} \texttt{report.py} prints a per-call report (fill level, cache, first
+changed block per call with notices marked), ops per cleanup, tree size/depth and a walk check that every
+inner node reaches original leaves with files (ticket 1018). \texttt{scripts/watch\_ops.py} watches context
+ops live; \texttt{scripts/echo\_rate.py} measures the echo rate (tickets 1023, 1034).
+
+\textbf{Test suites.} A pure-logic suite (pytest, no Hermes imports) and a Hermes-environment suite
+(\texttt{scripts/run\_tests.sh}) are both green at the time of writing; the last full runs reported
+319--327 passed with 8--17 skipped (pure, 1050) and 386--396 passed (Hermes-env, 1036/1050).
+
+\section{Evaluation}
+\label{sec:eval}
+
+Two live runs and two targeted measurements inform this section. No synthetic benchmark exists yet; there is
+no A/B comparison against the unmodified harness.
+
+\subsection{Run 1018: gpt-6-luna, 95 minutes}
+
+A real dev Hermes session (tmux \texttt{hermes}, model \texttt{openai/gpt-6-luna}, reasoning medium,
+15:19--16:54), with \texttt{LYNX\_BLOCKS\_CLEANUP\_FRACTION=0.035}, \texttt{EMERGENCY\_FRACTION=0.07},
+\texttt{EMERGENCY\_TARGET=0.045} on a 1.05M-token window (cleanup line 36 750, emergency line 73 500).
+Tasks: file reading and research, recall questions, two explicit DRP requests, and three tickets implemented
+by Hermes itself (1019, 1021, 1026). Key numbers (ticket 1018):
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+Metric & Value \\
+\midrule
+Provider calls (main session) & 299 (+36 in 11 background review forks) \\
+Prompt tokens & 23.59M (cache read 21.79M, 92.4\%; cache write 1.80M) \\
+Maximum prompt & 215 325 tokens \\
+Calls above the emergency line & 101 of 299 \\
+Cleanup notices & 17 (all \texttt{tool\_loop}) \\
+Non-registration ops & 148 (110 applied, 38 rejected) \\
+FLD / LOD / DRP / SUM applied & 78 / 23 / 3 / 6 \\
+FLD / LOD / DRP / SUM rejected & 3 / 11 / 12 / 10 \\
+Emergency ladder folds & 47 in 10 ladder runs \\
+Blocks at end of run & 796 (fold 78, leaf 689, loaded 23, summary 6) \\
+Inner nodes / max depth & 84 / 4 \\
+Durable commits & 18 \\
+Walk check (inner nodes $\rightarrow$ leaves with files) & OK \\
+Block files & 1 571 files, 20 MB database \\
+\bottomrule
+\end{tabular}
+\caption{Run 1018 by the numbers (ticket 1018). The run databases remain available at
+\texttt{\textasciitilde{}/.local/share/lynx\_blocks/run\_1018.db} (read-only; the database has grown since the
+report was written).}
+\label{tab:1018}
+\end{table}
+
+Findings that shaped the tickets: (i)~inside a long tool loop the context grew from 54k to 215k prompt
+tokens with no emergency fold and no notice, because Hermes allows only three compression passes per turn
+and the notice fired once per crossing; ticket 1022 fixed both (in-loop folds in \texttt{select\_context},
+stepped notices). (ii)~LOD of large blocks was a dead end with the old 20 000-character per-call cap;
+ticket 1020 removed the cap and added partial LOD (line ranges). (iii)~Folds at the \emph{front} of the
+context cost 17--40k cache-write tokens each; 30 predicted cache breaks occurred; ladder folds near the end
+of the context are cheap. (iv)~Emergency stubs were generated listings; recall needed LOD of an 85k subtree
+(impossible) or Hermes' \texttt{session\_search}; ticket 1024 made emergency folds summaries. (v)~Rejected
+ops were mostly LOD attempts (10 of 11 LOD rejections were the per-call limit) and DRP/SUM pair-incomplete
+or not-in-context errors; after ticket 1021 the rejection messages name the rule.
+
+The 17 notices were followed by ops of the model in 15 cases (typical reaction: 1--8 FLDs, one per read
+result, with a good one-line stub). Recall after folds and a restart was correct, using LOD and
+\texttt{session\_search}.
+
+\subsection{Run 1030: Inkling 2 Small, flex tier, verified cost}
+
+The dev Hermes then ran on \texttt{thinkingmachines/inkling-2-small} via OpenRouter, served by Prime
+Intellect with \texttt{service\_tier: flex}, verified provider-side (ticket 1042): three smoke calls billed
+exactly at the flex prices input 0.075 \$/MT, cache read 0.015 \$/MT, output 0.25 \$/MT (e.g.\ call 1:
+15 515 prompt tokens, 0 cached, 89 completion tokens, cost \$0.001185875 $=$ 15515$\times$0.075 +
+89$\times$0.25 per MT). Latency 0.7--2.4 s to first token, 2.6--4.0 s generation; no capacity errors.
+
+In the 1032--1034 phase, Inkling answered one cleanup notice in a tool loop at 85 343 tokens with a single
+call of 8 FLD operations, all applied, reducing the fill from 87k to 64k tokens, with precise focus texts and
+no LOD needed afterwards (tickets 1030, 1032--1034). Input cost of the 1032--1034 work was about \$0.14 for
+about 8M prompt tokens (96\% cache reads) (ticket 1030). The run database
+\texttt{\textasciitilde{}/.local/share/lynx\_blocks/run\_1030/lynx\_blocks.db} (read-only) currently holds
+1 287 blocks (1 234 leaves, 44 abstracts, 9 folds), 325 ops, and 497 usage rows of which 173 are abstract
+calls totalling 275 931 prompt tokens.
+
+\subsection{Abstract failures and fixes (mandatory reasoning)}
+
+In the 1030 runs, 62 of 64 abstract calls returned no text; each failing call was paid for (37 audit lines
+show \texttt{tokens=0}, the rest non-zero, up to 5918) (ticket 1035). Direct verification calls confirmed
+the cause: with \texttt{max\_tokens} 500 the reasoning consumed 498 of 500 tokens and the answer was empty
+(\texttt{finish\_reason=length}); with 4000 the call succeeded (750 content chars, 1319 completion tokens,
+1096 of them reasoning); even \texttt{minimal} effort did not fit 500 (ticket 1035). The fix raised the
+defaults (SUM 2000$\rightarrow$8000, abstract 500$\rightarrow$4000) and made the no-text error message name
+\texttt{finish\_reason=length} and the budget. Ticket 1036 added the 1500-char hard limit with one shorten
+retry and doubling of the budget after a no-text failure (cap 16000). Live check: block 841 (6 455 chars)
+came back with 3042 chars, shortened by the retry to 1448; block 860 (18 499 chars) came back with 1832,
+the retry exhausted the budget, and the answer was cut at a boundary to 1376 chars (ticket 1036). 39 large
+leaves were still waiting for abstracts at that point.
+
+\subsection{ID echo rate (ticket 1023)}
+
+See Table~\ref{tab:echo}. The switch to \texttt{tools\_only} eliminated echoed IDs (0 in 94 tool-call
+turns) without harming addressing (47 applied FLDs, none rejected for an unknown ID or a pair problem).
+
+\subsection{Compaction control inside tool loops (ticket 1022)}
+
+Root cause, established from logs and the database before the fix: Hermes' pre-API and post-tool compression
+checks share one counter capped at \texttt{compression.max\_attempts} (default 3) per turn; the three passes
+were used up in the first minute of the 1018 run, after which nothing folded until the turn ended (prompts
+grew 77k $\rightarrow$ 148k $\rightarrow$ 215k). The fix folds inside \texttt{select\_context} before each
+request (no Hermes pass, no attempt used) and repeats the cleanup notice per step above the line. A scripted
+test against the real \texttt{AIAgent} (window 64k, 45 tool calls of $\approx$625 tokens, nobody calls
+\texttt{context\_ops}) asserts the fill stays at or below the emergency line at every request, at least
+three emergency fold rounds occur inside the loop, and at most one Hermes pass is used.
+
+\section{Limitations and future work}
+\label{sec:limits}
+
+\begin{itemize}
+\item \textbf{No A/B comparison yet.} There is no measurement of the same scripted task with and without
+the plugin; the cache-write cost of front folds (17--40k tokens each, 30 predicted breaks in 1018) is known
+but not weighed against the savings. This is the most important open measurement (ticket 1018, proposal 1034).
+\item \textbf{Cache misses after front folds.} Front folds invalidate the prompt cache at the folded
+position; ladder folds near the end are cheap. Batching folds and preferring mid/old-end positions is
+unproven guidance, not a measured optimum.
+\item \textbf{Model quality differences.} The behaviour above is measured on gpt-6-luna (1018) and on
+Inkling 2 Small (1030--1036). Other models may react differently to notices; the notice wording was tuned
+on one model family.
+\item \textbf{No live abstract verification at scale.} Abstracts are tested with fakes and one live check of
+two blocks (tickets 1035/1036); the post-fix success rate over the 39+ pending leaves is unreported.
+\item \textbf{DRP of a stub drops unrelated facts} contained in the same subtree (1018, op 97, B-Z1:
+README, CONTRIBUTING and MEMORIES facts went with the requested file); 1026 lowered the damage (a DRP
+without \texttt{u=} stays loadable) but stubs still warn only via their headline list.
+\item \textbf{Emergency stubs are listings} when no summariser is available; recall then needs LOD of a
+large subtree or \texttt{session\_search}. In-loop summaries wait at most \texttt{loop\_budget} (30 s);
+sections without an answer get headline stubs, which are not upgraded later.
+\item \textbf{Review forks.} Hermes' background review forks each register 26--151 blocks and cost 3--5
+calls with 15--65k prompt tokens; the first request of a fork writes the whole prompt to cache. They share
+\texttt{message\_uid}s with the main session and are not yet marked or skipped.
+\item \textbf{Fill column of ops} does not include LOD content (LOD results appear in the tool row), so
+\texttt{fill 86099->86099} hid the real growth in 1018; since ticket 1032 the result line, the op row
+(\texttt{parsed.loaded\_chars}) and the report state the loaded size, but the fill columns are unchanged.
+\item \textbf{Recall of the task.} The emergency ladder keeps the first real user message
+(\texttt{emergency.keep\_task}), but the model's own FLDs can still remove it; there is no general
+first-user-message protection.
+\item \textbf{Two databases in one directory} shared one \texttt{blocks/} folder before ticket 1033, and
+a new database collided on low rowids with files of an older one (seen live in the 1042 smoke test). Since
+1033 each database has its own \texttt{<db stem>.blocks/} directory; the one-time migration copies only
+files whose size and hash match the database and never changes the shared folder.
+\item \textbf{Summary quality untested against a real provider} for emergency folds (ticket 1024); the
+summary prompt is the unchanged SUM prompt plus a focus text.
+\item \textbf{Overflow safety is delegated, not proven.} Hermes' overflow path calls our
+\texttt{compress()}; the engine always shrinks above the emergency line, but the interaction with Hermes'
+\texttt{compression\_exhausted} auto-reset has not been exercised live.
+\item Open points without a ticket yet: marking or skipping review forks, DRP of a stub that shows the
+subtree contents and drops selected children only, a general protection of the first real user message,
+and the A/B measurement with and without the plugin.
+\end{itemize}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+lynx\_blocks demonstrates that a cheap model can manage its own context as a persistent, traceable tree of
+knowledge blocks: the frontier moves up with folds and summaries, content comes back with loads, nothing is
+deleted, and every operation is recorded. The mechanism is a drop-in Hermes Agent ContextEngine; the host
+is unmodified. Live runs show the model reacting correctly to fill-level notices (87k $\rightarrow$ 64k
+tokens with one 8-FLD call on Inkling 2 Small), a 92.4\% cache-read rate over 23.59M prompt tokens on
+gpt-6-luna, and zero ID echoes after the rendering change. The honest weaknesses are measurement gaps ---
+no A/B comparison, no large-scale live abstract verification --- and structural costs (front-fold cache
+misses, review-fork overhead). The next steps are the A/B measurement, fork marking, and a second long run
+with all fixes in place.
+
+\begin{thebibliography}{9}
+\bibitem{t1000} Ticket 1000: \emph{Explore LLM-refined agent context via encoded hints}. Decisions:
+\texttt{context\_ops} tool, persistent tree of knowledge blocks, machine-wide IDs, nothing deleted.
+\bibitem{t1001} Ticket 1001: \emph{Harness survey} (opencode, Hermes Agent, Cline, fantasy\_lib, Crush,
+Codex), with file/line/UID evidence from the Lynx index.
+\bibitem{t1002} Ticket 1002: \emph{Hermes Agent auto-compaction, switches and plugin control}. Every
+compaction path ends in the active engine's \texttt{compress()}.
+\bibitem{t1003} Ticket 1003: \emph{OpenCode auto-compaction, switches and plugin control}.
+\texttt{compaction.auto: false} disables auto, overflow recovery and background precompute together.
+\bibitem{t1010} Ticket 1010: \emph{Hermes plugin implementation} (full spec and sub-tickets 1011--1026).
+\bibitem{t1018} Ticket 1018: \emph{End-to-end run with measurement} (gpt-6-luna), incl.\
+\texttt{report.py} numbers and problems list.
+\bibitem{t1019} Ticket 1019: \emph{Machine-wide reloadable configuration} (\texttt{config.yaml}, env
+overrides).
+\bibitem{t1020} Ticket 1020: \emph{LOD without per-call limit; partial LOD (line ranges)}.
+\bibitem{t1021} Ticket 1021: \emph{Protection rejection messages name the rule}.
+\bibitem{t1022} Ticket 1022: \emph{Emergency brake inside tool loops; stepped notices}.
+\bibitem{t1023} Ticket 1023: \emph{ID rendering and echo-rate measurement} (\texttt{tools\_only} default).
+\bibitem{t1024} Ticket 1024: \emph{Emergency folds as summaries; headline stubs}.
+\bibitem{t1025} Ticket 1025: \emph{LLM abstracts for large leaves}.
+\bibitem{t1026} Ticket 1026: \emph{DRP always allowed; \texttt{u=} optional}.
+\bibitem{t1030} Ticket 1030: \emph{Stabilisation runs on Inkling 2 Small} (notice at 85 343 tokens;
+8 FLD in one call; 87k $\rightarrow$ 64k; \$0.14 input cost for $\approx$8M prompt tokens).
+\bibitem{t1033} Ticket 1033: \emph{Block files directory per database} (copy-only migration, verified live:
+490 files copied).
+\bibitem{t1034} Ticket 1034: \emph{\texttt{scripts/watch\_ops.py}}.
+\bibitem{t1035} Ticket 1035: \emph{Abstract/SUM budgets sized for mandatory-reasoning models} (62 of 64
+abstract calls returned no text; verification table).
+\bibitem{t1036} Ticket 1036: \emph{Abstracts within \texttt{abstract.max\_chars}; doubled budget after
+no-text failures} (live check blocks 841/860).
+\bibitem{t1041} Ticket 1041: \emph{Flex tier on OpenRouter} (\texttt{service\_tier: "flex"}, endpoint
+lookup, served-tier cost booking).
+\bibitem{t1042} Ticket 1042: \emph{Dev Hermes on Inkling 2 Small via Prime Intellect flex} (verified
+generation costs; flex prices input 0.075 / cache read 0.015 / output 0.25 \$/MT).
+\bibitem{t1050} Ticket 1050: \emph{Settings file read with PyYAML only; fallback parser removed}.
+\bibitem{hermes} Hermes Agent, context engine plugin API and \texttt{ContextEngine} base class
+(\texttt{agent/context\_engine.py}), as analysed in ticket 1002. Not otherwise cited.
+\end{thebibliography}
+
+\end{document}
