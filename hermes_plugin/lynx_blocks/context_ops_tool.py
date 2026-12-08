@@ -38,7 +38,8 @@ TOOL_DESCRIPTION = (
     "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
     "A tool call and its result are always handled together. Protected, cannot be changed: "
     "the system prompt, the current and the last user messages, the newest tool calls. "
-    "Ops run at once; the result lists applied and rejected ops with reasons and the fill level."
+    "Ops run at once; the result lists applied and rejected ops with reasons and the fill level. "
+    "The [B-x] prefix is added by the system: never write block IDs at the start of your own replies."
 )
 
 TOOL_SCHEMA = {
@@ -74,12 +75,17 @@ class EngineConfig:
     * ``keep_pairs`` (K, default 3): newest tool pairs of the running turn that are protected (``LYNX_BLOCKS_PROTECT_PAIRS``);
     * ``max_load_chars``: LOD limit per call in rendered characters (``LYNX_BLOCKS_MAX_LOAD_CHARS``);
     * ``cleanup_fraction``: LOD may not take the fill above this share of the context window (0 = no such limit;
-      ``LYNX_BLOCKS_CLEANUP_FRACTION``, default 0.65; the cleanup notice of ticket 1017 will use the same line);
+      ``LYNX_BLOCKS_CLEANUP_FRACTION``, default 0.65; the cleanup notice of ticket 1017 uses the same line);
     * ``emergency_fraction``: the emergency line, share of the window above which ``should_compress`` is True and
       ``update_model`` sets ``threshold_tokens`` (``LYNX_BLOCKS_EMERGENCY_FRACTION``, default 0.90);
     * ``emergency_target``: share of the window the emergency ladder of ``compress()`` folds down to
       (``LYNX_BLOCKS_EMERGENCY_TARGET``, default 0.50);
-    * ``sum_stub``: use the built-in :func:`stub_summariser` until ticket 1017 connects the real one (``LYNX_BLOCKS_SUM_STUB=1``).
+    * ``sum_stub``: use the built-in :func:`stub_summariser` instead of the model call (``LYNX_BLOCKS_SUM_STUB=1``; development);
+    * ``chars_per_token`` (``LYNX_BLOCKS_CHARS_PER_TOKEN``, default 4): characters per token of the own fill estimate
+      (fill level, notices, ``context_ops`` report; the emergency ladder of ``compress()`` keeps its own 4);
+    * ``sum_model`` / ``sum_provider`` (``LYNX_BLOCKS_SUM_MODEL`` / ``_PROVIDER``): model of the SUM call, default the main
+      model (an override needs ``plugins.entries.lynx_blocks.llm.allow_model_override: true`` in ``config.yaml``);
+      ``sum_timeout`` seconds (``LYNX_BLOCKS_SUM_TIMEOUT``, default 120) and ``sum_max_tokens`` (``LYNX_BLOCKS_SUM_MAX_TOKENS``, 2000).
     """
 
     keep_users: int = 2
@@ -89,6 +95,11 @@ class EngineConfig:
     emergency_fraction: float = 0.90
     emergency_target: float = 0.50
     sum_stub: bool = False
+    chars_per_token: int = CHARS_PER_TOKEN
+    sum_model: str = ""
+    sum_provider: str = ""
+    sum_timeout: float = 120.0
+    sum_max_tokens: int = 2000
     limits: OpsLimits = field(default_factory=lambda: DEFAULT_LIMITS)
 
     @classmethod
@@ -98,7 +109,10 @@ class EngineConfig:
                    cleanup_fraction=_env_float("LYNX_BLOCKS_CLEANUP_FRACTION", 0.65),
                    emergency_fraction=_env_float("LYNX_BLOCKS_EMERGENCY_FRACTION", 0.90),
                    emergency_target=_env_float("LYNX_BLOCKS_EMERGENCY_TARGET", 0.50),
-                   sum_stub=os.environ.get("LYNX_BLOCKS_SUM_STUB", "") not in ("", "0"))
+                   sum_stub=os.environ.get("LYNX_BLOCKS_SUM_STUB", "") not in ("", "0"),
+                   chars_per_token=max(1, _env_int("LYNX_BLOCKS_CHARS_PER_TOKEN", CHARS_PER_TOKEN)),
+                   sum_model=os.environ.get("LYNX_BLOCKS_SUM_MODEL", ""), sum_provider=os.environ.get("LYNX_BLOCKS_SUM_PROVIDER", ""),
+                   sum_timeout=_env_float("LYNX_BLOCKS_SUM_TIMEOUT", 120.0), sum_max_tokens=_env_int("LYNX_BLOCKS_SUM_MAX_TOKENS", 2000))
 
 
 def stub_summariser(context_texts, replace_texts, focus):
@@ -110,9 +124,9 @@ def stub_summariser(context_texts, replace_texts, focus):
     return "Summary (stub, no LLM): " + " | ".join(parts)
 
 
-def fill_line(chars, context_length):
+def fill_line(chars, context_length, chars_per_token=CHARS_PER_TOKEN):
     """``fill: N characters (about T tokens, P% of the window)``; the share only when the window is known."""
-    tokens = chars // CHARS_PER_TOKEN
+    tokens = chars // chars_per_token
     text = "fill: %d characters (about %d tokens" % (chars, tokens)
     if context_length:
         text += ", %d%% of the %d-token window" % (round(100.0 * tokens / context_length), context_length)
@@ -123,7 +137,7 @@ def _room_chars(config, context_length, fill):
     """Characters LOD may still add before the cleanup line; None when no line applies."""
     if not context_length or not config.cleanup_fraction:
         return None
-    return max(0, int(config.cleanup_fraction * context_length * CHARS_PER_TOKEN) - fill)
+    return max(0, int(config.cleanup_fraction * context_length * config.chars_per_token) - fill)
 
 
 def run_context_ops(store, session, args, messages, *, config, is_real_user_msg, summariser=None, context_length=0,
@@ -142,7 +156,7 @@ def run_context_ops(store, session, args, messages, *, config, is_real_user_msg,
         return "context_ops error: the live message list is not available, nothing was changed"
     ops = parse_ops(args["ops"], config.limits)
     if not ops:
-        return "context_ops: no ops given\n" + fill_line(store.fill_chars(session), context_length)
+        return "context_ops: no ops given\n" + fill_line(store.fill_chars(session), context_length, config.chars_per_token)
     turn = sum(1 for m in messages if is_real_user_msg(m))
     by_uid = register_messages(store, session, messages, turn, known)
     protected = protected_blocks(messages, by_uid, is_real_user_msg, config.keep_users, config.keep_pairs)
@@ -167,7 +181,7 @@ def run_context_ops(store, session, args, messages, *, config, is_real_user_msg,
         if r.content:
             loaded.append(r.content)
     text = "\n\n".join(loaded)
-    lines.append(fill_line(store.fill_chars(session) + len(text), context_length))
+    lines.append(fill_line(store.fill_chars(session) + len(text), context_length, config.chars_per_token))
     if text:
         lines += ["", text]
     return "\n".join(lines)

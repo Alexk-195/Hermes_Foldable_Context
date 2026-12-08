@@ -12,9 +12,12 @@ file:./hermes_plugin/lynx_blocks/block_id.py:Block ID codec: B- prefix, Crockfor
 file:./hermes_plugin/lynx_blocks/compaction.py:Durable commit and emergency ladder of the lynx_blocks engine: stored rows vs frontier, stub rows with engine uids, folding of the oldest unprotected blocks, size and progress rules
 file:./hermes_plugin/lynx_blocks/context_ops_tool.py:The context_ops tool: schema text, EngineConfig from env, run_context_ops (register rows, protection, parse, apply, report with fill level), stub summariser
 file:./hermes_plugin/lynx_blocks/engine.py:LynxBlocksEngine: Hermes ContextEngine that renders the knowledge tree into each request, serves the context_ops tool and logs usage
+file:./hermes_plugin/lynx_blocks/hooks.py:Plugin hooks of lynx_blocks: pre_llm_call (cleanup notice at turn start) and transform_tool_result (notice on the newest tool result in a tool loop)
 file:./hermes_plugin/lynx_blocks/message_blocks.py:Hermes message rows to knowledge-tree leaves and back: leaf registration by message_uid, request rendering of the frontier, protection sets
+file:./hermes_plugin/lynx_blocks/notices.py:Fill level and cleanup notice of lynx_blocks: own estimate plus real prompt_tokens, once-per-crossing state in the database, text with the largest foldable blocks
 file:./hermes_plugin/lynx_blocks/ops_parser.py:Parser and syntax validation of the context_ops DSL string: FLD LOD DRP SUM lines to parsed ops or line errors
 file:./hermes_plugin/lynx_blocks/plugin.yaml:
+file:./hermes_plugin/lynx_blocks/summariser.py:The real SUM summariser: prompt, call through ctx.llm.complete with timeout, usage row; failure raises so the op is rejected
 folder:./hermes_plugin/lynx_blocks/tests:# pytest tests for the pure-logic modules of lynx_blocks (no Hermes imports, temporary LYNX_BLOCKS_DB)
 file:./hermes_plugin/lynx_blocks/tests/conftest.py:pytest setup for lynx_blocks: temporary LYNX_BLOCKS_DB per test, package dir on sys.path
 file:./hermes_plugin/lynx_blocks/tests/conv_helpers.py:Test helper: a fake Hermes conversation (rows with message_uid, request copy with system head) for message_blocks, context_ops_tool and engine tests
@@ -25,6 +28,8 @@ file:./hermes_plugin/lynx_blocks/tests/test_compaction_hermes.py:End-to-end test
 file:./hermes_plugin/lynx_blocks/tests/test_context_ops_tool.py:End-to-end tests of run_context_ops on a fake conversation: FLD LOD DRP SUM with a fake summariser, protection, split pairs, typo and unknown IDs, LOD content once, fill level, op log
 file:./hermes_plugin/lynx_blocks/tests/test_engine.py:Engine tests that import Hermes (run with the Hermes test environment): select_context through the host call site, context_ops end to end on a scripted provider, clone sees folds, usage rows, real user helper
 file:./hermes_plugin/lynx_blocks/tests/test_message_blocks.py:Tests of message_blocks: leaf registration by message_uid, deterministic request rendering, fold stubs, replay data, role structure, fail-open cases, protection sets
+file:./hermes_plugin/lynx_blocks/tests/test_notices.py:Pure tests of ticket 1017: cleanup notice once per crossing (turn start and tool loop, state in the database), notice text, echo stripping, SUM through a fake ctx.llm with failure and timeout paths
+file:./hermes_plugin/lynx_blocks/tests/test_notices_hermes.py:Tests of ticket 1017 that import Hermes: notice through the real pre_llm_call collector and transform_tool_result hook, injection never changes sent bytes, engine re-arm and SUM through a fake ctx.llm, register(ctx) wiring
 file:./hermes_plugin/lynx_blocks/tests/test_ops_parser.py:Tests of ops_parser: every op, ids lists ranges, aliases, rejected lines per rule, limits, fuzz never raises
 file:./hermes_plugin/lynx_blocks/tests/test_test_setup.py:Checks the pytest setup itself: tests get a temporary LYNX_BLOCKS_DB, never the machine-wide database
 file:./hermes_plugin/lynx_blocks/tests/test_tree_ops.py:Tests of tree_ops: FLD LOD DRP SUM applied and rejected, group folds, ranges in frontier order, protection, tool pairs, size limits, tree walk, frontier history

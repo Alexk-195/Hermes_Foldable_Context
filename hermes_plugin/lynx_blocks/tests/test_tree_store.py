@@ -92,6 +92,7 @@ def test_triggers_forbid_update_and_delete(lynx_blocks_db, table):
     tree_ops.apply_ops(s, "S", parse_ops("FLD B-1Y stub"))
     s.log_usage("S", 1, 1, 1, 1, 1)
     s.record_commit("S", 1, 3)
+    s.add_notice("S", "notice", "turn_start", 1, 1, 1)
     for sql in ("UPDATE %s SET rowid = rowid + 1000" % table, "DELETE FROM %s" % table):
         with pytest.raises(sqlite3.DatabaseError, match="append-only"):
             s.conn.execute(sql)
@@ -245,3 +246,17 @@ def test_old_global_uid_index_is_dropped_on_open(lynx_blocks_db):
     s.register_leaf("A", "user", "x", "same-uid")
     s.register_leaf("B", "user", "x", "same-uid")
     assert s.frontier("A") != s.frontier("B")
+
+
+def test_old_usage_table_gets_the_1017_columns(lynx_blocks_db):
+    old = sqlite3.connect(str(lynx_blocks_db))
+    old.execute("CREATE TABLE usage (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, api_call INTEGER, "
+                "prompt_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, rendered_size INTEGER, "
+                "created_at REAL NOT NULL)")
+    old.execute("INSERT INTO usage (session, api_call, prompt_tokens, created_at) VALUES ('S', 1, 5, 1.0)")
+    old.commit()
+    old.close()
+    s = Store()
+    s.log_usage("S", 2, 7, 0, 0, 10, window_tokens=1000, op_id=3, source="sum")
+    assert s.last_usage("S")["prompt_tokens"] == 5 and s.last_usage("S")["source"] == "main"  # old row, default source
+    assert s.last_window("S") == 1000

@@ -1,0 +1,71 @@
+# @file_purpose Plugin hooks of lynx_blocks: pre_llm_call (cleanup notice at turn start) and transform_tool_result (notice on the newest tool result in a tool loop)
+# @keywords hooks pre_llm_call transform_tool_result cleanup notice LynxHooks make_hooks register_hook once per crossing api_content sidecar tool loop newest tool result
+"""Hermes hooks that carry the cleanup notice into the conversation (ticket 1017; parent 1010 decision 6).
+
+Pure Python, no Hermes imports. The hooks are registered by ``register(ctx)`` through the general plugin system; that needs
+``plugin.yaml`` and ``plugins.enabled: [lynx_blocks]`` (the context-engine loader hands ``register`` a collector whose
+``register_hook`` does nothing). They keep no state: each call opens the database (one connection per thread) and decides
+from it (:func:`notices.check_notice`), so every instance and process agrees on "already notified".
+
+* ``pre_llm_call`` runs once per turn in ``build_turn_context``, before the turn-start compaction. Its returned context is
+  appended to the current user message and stored as that row's ``api_content`` sidecar, so later turns replay the same bytes.
+* Inside a tool loop no hook runs before the later API calls, and the engine's ``select_context`` only sees rows that are
+  already persisted (``_flush_session_db_after_tool_progress`` stamps them durable before the next request). The one point
+  where a not yet persisted tool result can still be extended is ``transform_tool_result``: it runs after the tool returned
+  and before the result is appended and flushed, exactly the moment ``_maybe_inject_iteration_budget_warning`` uses. The
+  notice is appended to that result (``"\\n\\n" + notice``); nothing already sent or persisted is touched.
+"""
+import logging
+import threading
+
+try:
+    from . import notices
+    from .context_ops_tool import TOOL_NAME, EngineConfig
+    from .tree_store import Store
+except ImportError:  # loaded as top-level modules (tests, loading by file path)
+    import notices
+    from context_ops_tool import TOOL_NAME, EngineConfig
+    from tree_store import Store
+
+log = logging.getLogger("lynx_blocks.hooks")
+
+
+class LynxHooks:
+    """The two hook callbacks, sharing a configuration and a database path (None = ``LYNX_BLOCKS_DB`` or the default)."""
+
+    def __init__(self, config=None, db_path=None):
+        self.config = config or EngineConfig.from_env()
+        self.db_path = db_path
+        self._local = threading.local()
+
+    def store(self):
+        store = getattr(self._local, "store", None)
+        if store is None:
+            store = self._local.store = Store(self.db_path)
+        return store
+
+    def pre_llm_call(self, session_id=None, user_message=None, **kwargs):
+        """Turn start: ``{"context": notice}`` when the fill is above the cleanup line and this crossing was not notified."""
+        try:
+            extra = len(user_message) if isinstance(user_message, str) else 0
+            text = notices.check_notice(self.store(), session_id, self.config, "turn_start", extra_chars=extra)
+        except Exception:
+            log.warning("cleanup notice at turn start failed", exc_info=True)
+            return None
+        return {"context": text} if text else None
+
+    def transform_tool_result(self, tool_name=None, result=None, session_id=None, **kwargs):
+        """Tool loop: the result with the notice appended, or None (leave unchanged)."""
+        if tool_name == TOOL_NAME or not isinstance(result, str):  # context_ops reports the fill level itself
+            return None
+        try:
+            text = notices.check_notice(self.store(), session_id, self.config, "tool_loop", extra_chars=len(result))
+        except Exception:
+            log.warning("cleanup notice in the tool loop failed", exc_info=True)
+            return None
+        return result + "\n\n" + text if text else None
+
+
+def make_hooks(config=None, db_path=None):
+    """A :class:`LynxHooks`; ``register(ctx)`` registers its two callbacks."""
+    return LynxHooks(config, db_path)

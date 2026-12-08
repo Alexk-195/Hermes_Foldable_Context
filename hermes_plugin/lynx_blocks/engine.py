@@ -6,8 +6,9 @@ Implements select_context (register rows as leaf blocks, render the frontier), t
 protection rules, ``update_from_response`` (usage rows), session binding and ``clone_for_agent`` (ticket 1015), and
 the compaction paths of ticket 1016: ``should_compress`` / ``should_compress_info`` (fold-aware size, True only above
 the emergency line), ``should_compress_preflight`` (stored rows differ from the frontier) and ``compress()`` (durable
-commit, emergency ladder; see :mod:`compaction`), ``update_model``, ``has_content_to_compress``. The cleanup notices
-are ticket 1017.
+commit, emergency ladder; see :mod:`compaction`), ``update_model``, ``has_content_to_compress``. Ticket 1017 added the real
+SUM call (``ctx.llm``, see :meth:`LynxBlocksEngine.llm_handle`) and the re-arming of the cleanup notice
+(:mod:`notices`); the notices themselves travel through the hooks of :mod:`hooks`.
 
 How the engine learns that Hermes accepted a commit: after ``_commit_compaction`` succeeded Hermes calls
 ``on_session_start(session, boundary_reason="compression", old_session_id=...)`` on the engine
@@ -30,13 +31,16 @@ from typing import Any, Dict, List, Optional
 from agent.context_engine import ContextEngine
 
 try:
-    from . import compaction, message_blocks
+    from . import compaction, message_blocks, notices
     from .context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops
+    from .summariser import LlmSummariser
     from .tree_store import Store
 except ImportError:  # loaded by file path without a package (see __init__.py)
     import compaction
     import message_blocks
+    import notices
     from context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops
+    from summariser import LlmSummariser
     from tree_store import Store
 
 log = logging.getLogger("lynx_blocks.engine")
@@ -72,8 +76,9 @@ class _Pending:
 
 
 class LynxBlocksEngine(ContextEngine):
-    """Block-based context engine. ``summariser(context_texts, replace_texts, focus) -> str`` serves SUM (ticket 1017
-    connects the real one); ``db_path`` None means ``LYNX_BLOCKS_DB`` or the default path."""
+    """Block-based context engine. ``summariser(context_texts, replace_texts, focus) -> str`` serves SUM (tests inject
+    one); without it SUM goes through ``ctx.llm`` (``llm``, or the handle found through the plugin system, see
+    :meth:`llm_handle`); ``db_path`` None means ``LYNX_BLOCKS_DB`` or the default path."""
 
     emit_automatic_compaction_status = False
     # Hermes gates its turn-start preflight on ``len(messages) > protect_first_n + protect_last_n + 1``; the engine decides
@@ -82,9 +87,10 @@ class LynxBlocksEngine(ContextEngine):
     protect_last_n = 0
 
     def __init__(self, config: Optional[EngineConfig] = None, summariser=None, db_path=None,
-                 is_real_user_message=None):
+                 is_real_user_message=None, llm=None):
         self.config = config or EngineConfig.from_env()
         self.summariser = summariser
+        self.llm = llm  # ``ctx.llm`` when registered through the general plugin system, else None (see llm_handle)
         self.db_path = db_path
         self.is_real_user_message = is_real_user_message or hermes_real_user_message
         self.session_id: Optional[str] = None
@@ -169,7 +175,7 @@ class LynxBlocksEngine(ContextEngine):
 
     def clone_for_agent(self) -> "LynxBlocksEngine":
         """A new engine with its own connection; copies only configuration and budget numbers, no context state."""
-        clone = LynxBlocksEngine(self.config, self.summariser, self.db_path, self.is_real_user_message)
+        clone = LynxBlocksEngine(self.config, self.summariser, self.db_path, self.is_real_user_message, self.llm)
         clone.context_length = self.context_length
         clone.threshold_tokens = self.threshold_tokens
         return clone
@@ -189,6 +195,40 @@ class LynxBlocksEngine(ContextEngine):
             self._last_rendered_size = sum(len(message_blocks.content_text(m.get("content"))) for m in out)
         return out
 
+    # ------------------------------------------------------------------ SUM through ctx.llm
+
+    def llm_handle(self):
+        """The host's ``ctx.llm`` (``agent.plugin_llm.PluginLlm``) or None. The context-engine loader gives ``register(ctx)``
+        a collector without ``llm``, so an engine that Hermes loads for ``context.engine`` has none of its own. The general
+        plugin system (``plugins.enabled: [lynx_blocks]``) runs ``register(ctx)`` with the real context and registers a
+        second engine instance that holds ``ctx.llm``; this one is found with ``hermes_cli.plugins.get_plugin_context_engine()``."""
+        if self.llm is not None:
+            return self.llm
+        try:
+            from hermes_cli.plugins import get_plugin_context_engine
+            other = get_plugin_context_engine()
+        except Exception:
+            return None
+        return getattr(other, "llm", None) if other is not None and other is not self else None
+
+    def _record_sum_usage(self, session, result, input_chars):
+        """Usage row of one SUM call (``source`` ``sum``): input/output tokens of the call, cache numbers, input characters."""
+        usage = getattr(result, "usage", None)
+        store = self.store()
+        store.log_usage(session, store.usage_count(session) + 1, getattr(usage, "input_tokens", 0) or 0,
+                        getattr(usage, "cache_read_tokens", 0) or 0, getattr(usage, "cache_write_tokens", 0) or 0,
+                        input_chars, window_tokens=None, op_id=store.latest_op_id(session), source="sum")
+
+    def _sum_summariser(self, session):
+        """The summariser for SUM: the injected one, else the ``ctx.llm`` call, else None (SUM is then rejected)."""
+        if self.summariser is not None:
+            return self.summariser
+        if self.config.sum_stub:
+            return None  # run_context_ops substitutes the stub
+        return LlmSummariser(self.llm_handle, model=self.config.sum_model, provider=self.config.sum_provider,
+                             timeout=self.config.sum_timeout, max_tokens=self.config.sum_max_tokens,
+                             on_usage=lambda result, chars: self._record_sum_usage(session, result, chars))
+
     # ------------------------------------------------------------------ tool
 
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
@@ -197,9 +237,11 @@ class LynxBlocksEngine(ContextEngine):
     def handle_tool_call(self, name: str, args: Dict[str, Any], **kwargs) -> str:
         if name != TOOL_SCHEMA["name"]:
             return json.dumps({"error": "Unknown context engine tool: %s" % name})
-        return run_context_ops(self.store(), self.session_id, args, kwargs.get("messages"), config=self.config,
-                               is_real_user_msg=self._real_user, summariser=self.summariser,
-                               context_length=self.context_length, known=self._known)
+        out = run_context_ops(self.store(), self.session_id, args, kwargs.get("messages"), config=self.config,
+                              is_real_user_msg=self._real_user, summariser=self._sum_summariser(self.session_id),
+                              context_length=self.context_length, known=self._known)
+        self._observe()
+        return out
 
     # ------------------------------------------------------------------ usage and compaction (1016/1017)
 
@@ -214,9 +256,21 @@ class LynxBlocksEngine(ContextEngine):
             store = self.store()
             store.log_usage(self.session_id, store.usage_count(self.session_id) + 1, self.last_prompt_tokens,
                             usage.get("cache_read_tokens") or 0, usage.get("cache_write_tokens") or 0,
-                            self._last_rendered_size)
+                            self._last_rendered_size, window_tokens=self.context_length or None,
+                            op_id=store.latest_op_id(self.session_id))
         except Exception:  # logging must never break a turn
             log.warning("could not write the usage row", exc_info=True)
+            return
+        self._observe()
+
+    def _observe(self) -> None:
+        """Re-arm the cleanup notice when the fill is below the line (see :func:`notices.observe`); never raises."""
+        if not self.session_id:
+            return
+        try:
+            notices.observe(self.store(), self.session_id, self.config, self.context_length or None)
+        except Exception:
+            log.warning("could not observe the fill level", exc_info=True)
 
     def update_model(self, model, context_length, base_url="", api_key="", provider="", api_mode=""):
         """Window and emergency line (``threshold_tokens`` = ``emergency_fraction`` x window, default 0.90). The host's
@@ -227,14 +281,14 @@ class LynxBlocksEngine(ContextEngine):
     # ------------------------------------------------------------------ own size
 
     def _overhead_tokens(self) -> int:
-        """System prompt and tool schemas, measured: prompt tokens of the last response minus the conversation part."""
+        """System prompt and tool schemas, measured: prompt tokens of the last response minus the frontier it was built from
+        (see :func:`notices.overhead_tokens`)."""
         try:
-            row = self.store().last_usage(self.session_id)
+            store = self.store()
+            return notices.overhead_tokens(store, self.session_id, store.last_usage(self.session_id),
+                                           self.config.chars_per_token)
         except Exception:
             return 0
-        if not row or not row["prompt_tokens"] or not row["rendered_size"]:
-            return 0
-        return max(0, int(row["prompt_tokens"]) - int(row["rendered_size"]) // compaction.CHARS_PER_TOKEN)
 
     def own_tokens(self) -> Optional[int]:
         """Fold-aware size: rendered frontier (characters / 4) plus the measured overhead; None without a session.
@@ -242,7 +296,7 @@ class LynxBlocksEngine(ContextEngine):
         if not self.session_id:
             return None
         chars = self.store().fill_chars(self.session_id)
-        return chars // compaction.CHARS_PER_TOKEN + self._overhead_tokens()
+        return chars // self.config.chars_per_token + self._overhead_tokens()
 
     def emergency_line(self) -> int:
         """Tokens above which the context is in an emergency: ``emergency_fraction`` x window. Computed from the window, not

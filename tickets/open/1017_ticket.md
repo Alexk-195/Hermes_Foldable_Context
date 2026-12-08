@@ -13,9 +13,9 @@ plugin works" point 4, "SUMMARIZE in detail".
 - Cleanup line and limits configurable (start: cleanup at 65 %, emergency at 90 %).
 
 ## Acceptance Criteria
-- [ ] Notice appears exactly once per crossing of the cleanup line, at turn start and inside a tool loop (tests)
-- [ ] Injection does not change already sent bytes (cache-safe, test)
-- [ ] SUM works with a real model call in the dev Hermes and logs its usage
+- [x] Notice appears exactly once per crossing of the cleanup line, at turn start and inside a tool loop (tests)
+- [x] Injection does not change already sent bytes (cache-safe, test)
+- [x] SUM works with a real model call in the dev Hermes and logs its usage
 
 ## Related Tickets
 - Blocks: 1018

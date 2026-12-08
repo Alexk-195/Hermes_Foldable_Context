@@ -24,6 +24,25 @@ def _load_engine_module():
     return mod
 
 
+def _load_hooks_module():
+    """Import hooks.py next to this file (the engine module has put the plugin directory on ``sys.path`` if needed)."""
+    if __package__:
+        from . import hooks
+        return hooks
+    import hooks
+    return hooks
+
+
 def register(ctx):
-    """Register the engine with the plugin context."""
-    ctx.register_context_engine(_load_engine_module().LynxBlocksEngine())
+    """Register the engine and the cleanup-notice hooks.
+
+    Hermes calls this twice with different contexts. The context-engine loader (``context.engine: lynx_blocks``) passes a
+    collector: ``register_context_engine`` works, ``register_hook`` does nothing and there is no ``llm``. The general plugin
+    system (``plugins.enabled: [lynx_blocks]``, needs ``plugin.yaml``) passes the real context: ``ctx.llm`` exists and the
+    hooks fire. The engine that agents use comes from the first path; it finds the second one's ``ctx.llm`` through
+    ``get_plugin_context_engine()`` (``LynxBlocksEngine.llm_handle``).
+    """
+    ctx.register_context_engine(_load_engine_module().LynxBlocksEngine(llm=getattr(ctx, "llm", None)))
+    hooks = _load_hooks_module().make_hooks()
+    ctx.register_hook("pre_llm_call", hooks.pre_llm_call)
+    ctx.register_hook("transform_tool_result", hooks.transform_tool_result)

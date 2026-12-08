@@ -1,0 +1,89 @@
+# @file_purpose The real SUM summariser: prompt, call through ctx.llm.complete with timeout, usage row; failure raises so the op is rejected
+# @keywords LlmSummariser build_messages SUM_SYSTEM_PROMPT summariser ctx.llm complete PluginLlm timeout sum_model sum_max_tokens usage source sum decisions file paths error messages open points
+"""SUMMARIZE through ``ctx.llm.complete`` (ticket 1017; parent 1010 "SUMMARIZE in detail").
+
+Pure Python, no Hermes imports: ``llm`` is any object with ``complete(messages, *, model, provider, max_tokens, timeout,
+purpose, ...)`` returning ``.text`` and ``.usage`` (Hermes' ``PluginLlm``; tests use a fake).
+
+:class:`LlmSummariser` is the callable ``tree_ops.apply_ops`` expects: ``(context_texts, replace_texts, focus) -> str``.
+``apply_ops`` calls it before the write transaction, so no database lock is held during the model call. Any failure
+(model error, trust refusal, timeout, empty answer) raises; the op is then rejected with the reason and nothing changes.
+The wall-clock timeout is enforced here with a worker thread (the host's own ``timeout`` argument is passed too, but a
+hung provider call must not hang the tool); an abandoned worker finishes on its own and its result is dropped.
+"""
+import concurrent.futures
+import logging
+
+log = logging.getLogger("lynx_blocks.summariser")
+
+SUM_SYSTEM_PROMPT = (
+    "You write a summary of conversation blocks for an AI agent that will continue its work from your summary alone; "
+    "the original blocks are put away and the agent cannot see them any more.\n"
+    "Keep, precisely: decisions and the reasons given for them; file paths, function, class and variable names, commands "
+    "and URLs; error messages (quote them); numbers and results; what the user asked for; open points, unfinished work "
+    "and next steps.\n"
+    "Invent nothing. Do not guess, do not add advice, do not repeat what is not in the blocks; if something is unclear, "
+    "say it is unclear or leave it out.\n"
+    "Write plain, compact text (short paragraphs or a flat list), much shorter than the input. Do not start with a block "
+    "ID or a preamble. You may name a source block like B-7K3Q where that helps to find a detail again; the list of all "
+    "sources is appended automatically."
+)
+
+
+def build_messages(context_texts, replace_texts, focus):
+    """The chat messages of one SUM call: system prompt, then background blocks (read only), blocks to summarise, focus."""
+    parts = []
+    if context_texts:
+        parts.append("Background blocks (read only, to judge what matters; do NOT summarise them):\n\n"
+                     + "\n\n".join(context_texts))
+    parts.append("Blocks to summarise, in context order:\n\n" + "\n\n".join(replace_texts))
+    if focus and focus.strip():
+        parts.append("Focus requested by the agent: " + focus.strip())
+    parts.append("Write the summary now.")
+    return [{"role": "system", "content": SUM_SYSTEM_PROMPT}, {"role": "user", "content": "\n\n".join(parts)}]
+
+
+class LlmSummariser:
+    """Callable for SUM. ``llm``: object with ``complete`` or a zero-argument callable returning one (resolved at call
+    time, so a late-bound host handle works). ``on_usage(result, input_chars, seconds)`` records the usage row."""
+
+    def __init__(self, llm, *, model=None, provider=None, timeout=120.0, max_tokens=2000, on_usage=None):
+        self._llm = llm
+        self.model = model or None
+        self.provider = provider or None
+        self.timeout = timeout
+        self.max_tokens = max_tokens
+        self.on_usage = on_usage
+
+    def _resolve(self):
+        llm = self._llm
+        if llm is not None and not hasattr(llm, "complete") and callable(llm):
+            llm = llm()
+        if llm is None:
+            raise RuntimeError("no ctx.llm available (enable the plugin: plugins.enabled: [lynx_blocks] in config.yaml)")
+        return llm
+
+    def __call__(self, context_texts, replace_texts, focus):
+        llm = self._resolve()
+        messages = build_messages(context_texts, replace_texts, focus)
+        kwargs = dict(max_tokens=self.max_tokens, timeout=self.timeout, purpose="lynx_blocks.sum")
+        if self.model:
+            kwargs["model"] = self.model
+        if self.provider:
+            kwargs["provider"] = self.provider
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="lynx-sum")
+        future = pool.submit(lambda: llm.complete(messages, **kwargs))
+        pool.shutdown(wait=False)  # never wait for a hung call
+        try:
+            result = future.result(timeout=self.timeout)
+        except concurrent.futures.TimeoutError:
+            raise TimeoutError("no answer within %g seconds" % self.timeout) from None
+        if self.on_usage is not None:
+            try:
+                self.on_usage(result, sum(len(m["content"]) for m in messages))
+            except Exception:  # logging must never fail the op
+                log.warning("could not record the SUM usage row", exc_info=True)
+        text = getattr(result, "text", None)
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("the model returned no text")
+        return text.strip()

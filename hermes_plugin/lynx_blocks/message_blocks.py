@@ -23,6 +23,7 @@ Rendering (:func:`build_request`) is a pure function of the database state and i
 import hashlib
 import json
 import logging
+import re
 
 try:
     from . import block_id
@@ -77,6 +78,43 @@ def is_stub_row(session, msg):
     return isinstance(msg, dict) and stub_block(session, message_uid(msg)) is not None
 
 
+_ECHO = re.compile(r"\s*\[(B-[0-9A-Za-z]+)\][ \t]*\n?")
+
+
+def strip_echo(text):
+    """Remove echoed block IDs (``[B-7K3Q] ``) from the start of an assistant text (ticket 1017: models copy the prefix
+    they see on every message). Only IDs with a valid check character at the very start are removed, so ordinary text
+    that merely looks like a tag stays. The stored Hermes row is never changed; leaf text and rendering both strip."""
+    if not isinstance(text, str):
+        return text
+    while True:
+        m = _ECHO.match(text)
+        if not m:
+            return text
+        try:
+            block_id.decode(m.group(1))
+        except Exception:
+            return text
+        text = text[m.end():]
+
+
+def _strip_echo_content(content):
+    """``strip_echo`` on a message ``content``: a string, or the first text part of a part list."""
+    if isinstance(content, str):
+        return strip_echo(content)
+    if isinstance(content, list):
+        for i, part in enumerate(content):
+            if isinstance(part, dict) and part.get("type") in _TEXT_PART_TYPES and isinstance(part.get("text"), str):
+                if i == 0:
+                    return [dict(part, text=strip_echo(part["text"]))] + list(content[1:])
+                break
+            if isinstance(part, str):
+                if i == 0:
+                    return [strip_echo(part)] + list(content[1:])
+                break
+    return content
+
+
 def content_text(content):
     """Text of a message ``content`` (string, list of parts or None); non-text parts become ``[type]``."""
     if content is None:
@@ -111,7 +149,10 @@ def call_text(tc):
 
 def leaf_text(msg):
     """The block content of a row: its text, plus its tool calls for an assistant row."""
-    parts = [content_text(msg.get("content"))]
+    text = content_text(msg.get("content"))
+    if msg.get("role") == "assistant":
+        text = strip_echo(text)
+    parts = [text]
     parts += [call_text(tc) for tc in msg.get("tool_calls") or ()]
     return "\n".join(p for p in parts if p)
 
@@ -175,14 +216,25 @@ def _prefix_anthropic_blocks(blocks, prefix):
     return out
 
 
+def _strip_echo_blocks(blocks):
+    """Anthropic blocks with the echo removed from the first text block."""
+    out = [dict(b) if isinstance(b, dict) else b for b in blocks]
+    for b in out:
+        if isinstance(b, dict) and b.get("type") == "text":
+            b["text"] = strip_echo(b.get("text"))
+            break
+    return out
+
+
 def render_leaf(api_msg, bid):
     """The request message of a visible leaf: ``api_msg`` with the block ID in front of its text."""
     prefix = "[%s]" % block_id.encode(bid)
     msg = dict(api_msg)
-    msg["content"] = prefix_content(msg.get("content"), prefix)
+    assistant = msg.get("role") == "assistant"
+    msg["content"] = prefix_content(_strip_echo_content(msg.get("content")) if assistant else msg.get("content"), prefix)
     blocks = msg.get("anthropic_content_blocks")
-    if msg.get("role") == "assistant" and isinstance(blocks, list) and blocks:
-        msg["anthropic_content_blocks"] = _prefix_anthropic_blocks(blocks, prefix)
+    if assistant and isinstance(blocks, list) and blocks:
+        msg["anthropic_content_blocks"] = _prefix_anthropic_blocks(_strip_echo_blocks(blocks), prefix)
     return msg
 
 

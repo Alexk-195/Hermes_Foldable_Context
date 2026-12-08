@@ -104,10 +104,11 @@ def test_fold_aware_size_counts_the_overhead_the_provider_measured():
     conv = history()
     eng = make_engine()
     start(eng, conv)
-    base = eng.own_tokens()
-    eng._last_rendered_size = 4000
     eng.update_from_response({"prompt_tokens": 5000, "completion_tokens": 1, "total_tokens": 5001})
-    assert eng.own_tokens() == base + 4000  # 5000 tokens measured minus 1000 for the rendered part
+    # the provider measured 5000 tokens for this frontier: the overhead (system prompt, tool schemas) is that minus the
+    # frontier's own estimate, so the fold-aware size of the unchanged frontier is the measured figure (ticket 1017;
+    # before, rendered_size included the system prompt and the overhead came out too low)
+    assert eng.own_tokens() == 5000
 
 
 def test_preflight_is_true_only_when_the_stored_rows_differ_from_the_frontier():

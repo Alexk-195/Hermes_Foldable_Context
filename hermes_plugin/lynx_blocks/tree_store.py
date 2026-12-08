@@ -114,7 +114,10 @@ CREATE TABLE IF NOT EXISTS usage (
     cache_read_tokens INTEGER,
     cache_write_tokens INTEGER,
     rendered_size INTEGER,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    window_tokens INTEGER,
+    op_id INTEGER,
+    source TEXT NOT NULL DEFAULT 'main'
 );
 CREATE TABLE IF NOT EXISTS commits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -123,8 +126,21 @@ CREATE TABLE IF NOT EXISTS commits (
     rows INTEGER,
     created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('notice', 'rearm')),
+    place TEXT,
+    fill_tokens INTEGER,
+    line_tokens INTEGER,
+    window_tokens INTEGER,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notices_session ON notices (session, id);
 """
-TABLES = ("blocks", "block_files", "block_state", "edges", "frontier", "ops", "usage", "commits")
+# columns added to ``usage`` after the first release (ticket 1017); ``_init_schema`` adds them to an older database
+USAGE_COLUMNS = (("window_tokens", "INTEGER"), ("op_id", "INTEGER"), ("source", "TEXT NOT NULL DEFAULT 'main'"))
+TABLES = ("blocks", "block_files", "block_state", "edges", "frontier", "ops", "usage", "commits", "notices")
 TRIGGERS = "".join(
     "CREATE TRIGGER IF NOT EXISTS %s_no_%s BEFORE %s ON %s BEGIN SELECT RAISE(ABORT, 'lynx_blocks: append-only'); END;\n"
     % (t, w.lower(), w, t) for t in TABLES for w in ("UPDATE", "DELETE"))
@@ -249,6 +265,10 @@ class Store:
             for stmt in (SCHEMA + TRIGGERS).split(";\n"):
                 if stmt.strip():
                     self.conn.execute(stmt)
+            have = {r["name"] for r in self.conn.execute("PRAGMA table_info(usage)")}
+            for name, decl in USAGE_COLUMNS:
+                if name not in have:
+                    self.conn.execute("ALTER TABLE usage ADD COLUMN %s %s" % (name, decl))
 
     def close(self):
         self.conn.close()
@@ -505,18 +525,29 @@ class Store:
 
     # ------------------------------------------------------------------ logs
 
-    def log_usage(self, session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, rendered_size):
-        """Append one per-API-call metrics row."""
+    def log_usage(self, session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, rendered_size,
+                  window_tokens=None, op_id=None, source="main"):
+        """Append one per-API-call metrics row. ``source``: ``main`` (a request of the agent) or ``sum`` (the
+        SUMMARIZE call; its ``prompt_tokens`` are the input tokens). ``window_tokens``: context window of the model;
+        ``op_id``: newest op of the session when the row was written (the frontier the request was built from)."""
         with self.transaction() as tx:
             tx.conn.execute(
                 "INSERT INTO usage (session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, "
-                "rendered_size, created_at) VALUES (?,?,?,?,?,?,?)",
-                (session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, rendered_size, time.time()))
+                "rendered_size, created_at, window_tokens, op_id, source) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, rendered_size, time.time(),
+                 window_tokens, op_id, source))
 
     def last_usage(self, session):
-        """The newest ``usage`` row of the session as a dict, or None."""
-        row = self.conn.execute("SELECT * FROM usage WHERE session = ? ORDER BY id DESC LIMIT 1", (session,)).fetchone()
+        """The newest ``usage`` row of a request of the agent (not a SUM call) as a dict, or None."""
+        row = self.conn.execute("SELECT * FROM usage WHERE session = ? AND source = 'main' ORDER BY id DESC LIMIT 1",
+                                (session,)).fetchone()
         return dict(row) if row else None
+
+    def last_window(self, session):
+        """Context window (tokens) recorded with the newest usage row that has one, or None."""
+        row = self.conn.execute("SELECT window_tokens FROM usage WHERE session = ? AND window_tokens > 0 "
+                                "ORDER BY id DESC LIMIT 1", (session,)).fetchone()
+        return row[0] if row else None
 
     def record_commit(self, session, op_id, rows):
         """Log that Hermes accepted a durable commit: its stored rows now contain the frontier as of op ``op_id``
@@ -532,6 +563,25 @@ class Store:
     def usage_count(self, session):
         """Number of ``usage`` rows of the session (so the next API call number is this + 1, across instances)."""
         return self.conn.execute("SELECT COUNT(*) FROM usage WHERE session = ?", (session,)).fetchone()[0]
+
+    def last_notice(self, session):
+        """The newest ``notices`` row of the session as a dict, or None. ``kind`` ``notice``: a cleanup notice was given
+        and the fill has not been seen below the line since; ``rearm``: it was, the next crossing notifies again."""
+        row = self.conn.execute("SELECT * FROM notices WHERE session = ? ORDER BY id DESC LIMIT 1", (session,)).fetchone()
+        return dict(row) if row else None
+
+    def add_notice(self, session, kind, place, fill_tokens, line_tokens, window_tokens, only_after=None):
+        """Append a ``notices`` row. ``only_after``: the id of the newest row the caller saw (0 = none); the row is
+        written only if it is still the newest, in one transaction, so two instances never both notify. Returns True
+        when written."""
+        with self.transaction() as tx:
+            if only_after is not None:
+                cur = tx.conn.execute("SELECT COALESCE(MAX(id), 0) FROM notices WHERE session = ?", (session,)).fetchone()[0]
+                if cur != only_after:
+                    return False
+            tx.conn.execute("INSERT INTO notices (session, kind, place, fill_tokens, line_tokens, window_tokens, created_at)"
+                            " VALUES (?,?,?,?,?,?,?)", (session, kind, place, fill_tokens, line_tokens, window_tokens, time.time()))
+        return True
 
     def op_log(self, session):
         """All ops of the session (applied and rejected) as dicts, oldest first."""

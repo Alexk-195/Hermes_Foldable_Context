@@ -62,6 +62,11 @@ tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that inde
    - inside a tool loop by appending to the newest, not yet persisted tool result, like
      `_maybe_inject_iteration_budget_warning` (`agent/turn_iteration_prep.py` L48-99, F-29Z29);
    - in every `context_ops` result.
+   (1017) The tool-loop injection is a `transform_tool_result` hook, not a change inside `select_context`: no engine hook runs between a
+   tool's return and the flush that persists its row, and `select_context` only sees rows already stamped durable. `transform_tool_result`
+   runs at exactly the moment `_maybe_inject_iteration_budget_warning` uses (after the tool returned, before the row is appended and flushed)
+   and appends `"\n\n" + notice` to that new result; nothing sent or persisted is touched. `context_ops` results are not extended (they
+   report the fill themselves). Both hooks need `plugin.yaml` (`provides_hooks`) and `plugins.enabled: [lynx_blocks]`.
    Verified: `pre_llm_call` runs **once per turn**, at turn start in `build_turn_context`
    (`agent/turn_context.py` L1362, F-29RVX), before turn-start compaction. It does not run before the later
    API calls of a tool loop, so the tool-result tail is the only injection point inside a loop. The injected
@@ -143,6 +148,10 @@ short and allow ranges (`..`) wherever several blocks are named.
   every source can be brought back with LOAD.
 - The replaced blocks get state `summarized` with a pointer to the summary block; their block files stay
   unchanged. No stubs for them, otherwise nothing is saved.
+- (1017) The real summariser is `summariser.LlmSummariser` over `ctx.llm.complete` (prompt in `SUM_SYSTEM_PROMPT`; model default = main model,
+  `LYNX_BLOCKS_SUM_MODEL`/`_PROVIDER` need `plugins.entries.lynx_blocks.llm.allow_model_override`; `LYNX_BLOCKS_SUM_TIMEOUT` 120 s enforced
+  with a worker thread; `LYNX_BLOCKS_SUM_MAX_TOKENS` 2000). Its usage is a `usage` row with `source='sum'` (input tokens in `prompt_tokens`);
+  it never feeds the fill level. The emergency `compress()` does not use SUM (generated stubs only).
 - Executed synchronously inside the `context_ops` call, like every other op; the summariser call itself runs before the database write transaction (no write lock during the LLM call, see 1014). If the LLM call fails or the
   summary is not shorter than its sources, the op is rejected and nothing changes.
 - Rules: `r` must not contain protected blocks; a tool call and its result are replaced together or not
@@ -212,6 +221,13 @@ A tool call and its tool result are folded together, never split (strict provide
 4. **Cleanup trigger**: the engine tracks the real size from `update_from_response` and its own fold-aware
    estimate. Above the cleanup line (e.g. 60-70 % of the window) it injects a notice (decision 6) asking the
    LLM to clean up with `context_ops`.
+   (1017) Fill level = real `prompt_tokens` (+ characters added since) while no op was written since that request, else own estimate
+   (frontier characters / `chars_per_token` + measured overhead = `prompt_tokens` minus the estimated frontier of the same request).
+   Once per crossing: table `notices` (append-only): newest row `notice` = given, `rearm` = fill seen below the line since (written by the
+   engine after each response and each `context_ops` call, never by the hooks). The notice names the fill, the largest foldable units
+   (ID, size, first line; protection approximated from the database) and the `context_ops` syntax. Settings: `LYNX_BLOCKS_CLEANUP_FRACTION`
+   (0.65; 0 = no notices), `LYNX_BLOCKS_CHARS_PER_TOKEN` (4). The window comes from the usage rows (`usage.window_tokens`), so a session
+   gets its first notice after its first API call.
 5. **Emergency `compress()`** (hygiene, overflow, manual `/compress`): must always shrink the stored list by
    more than 5 % while keeping block identity, otherwise Hermes ends the turn with `compression_exhausted` and
    the gateway resets the session (`agent/turn_overflow.py` L433-453, F-2A16X; `gateway/run_turn_persistence.py`
@@ -395,6 +411,11 @@ and context size over the run.
   `plugins_discovery.py`): it needs `plugin.yaml` and `plugins.enabled: [lynx_blocks]` for a user plugin (opt-in).
   With both set, `register(ctx)` runs in the real context (hooks and `register_context_engine` work). Not needed as long
   as we use `select_context()` and the tool instead of hooks; add `plugins.enabled` only if a hook is wanted.
+- (1017) `ctx.llm` and hooks: Hermes calls `register(ctx)` twice. The context-engine loader (`context.engine`) passes a collector (no `llm`,
+  `register_hook` no-op) and its engine is the one agents use; the general plugin system (`plugins.enabled: [lynx_blocks]`) passes the real
+  context and registers a second engine that holds `ctx.llm`. `LynxBlocksEngine.llm_handle()` finds that one with
+  `hermes_cli.plugins.get_plugin_context_engine()`. Without the `plugins.enabled` entry there are no hooks and SUM is rejected
+  ("no ctx.llm available"). Dev config has the entry.
 - Source location in this repo: `hermes_plugin/lynx_blocks/`, linked into `/home/mint/.hermes_dev/plugins/`.
   Pure-logic modules (ID codec, DSL parser, knowledge tree database) import nothing from Hermes and are tested
   with pytest here; the engine module imports `agent.context_engine` and is tested inside the Hermes worktree.

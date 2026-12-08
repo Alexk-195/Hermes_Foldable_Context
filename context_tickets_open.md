@@ -6,8 +6,6 @@ file:./tickets/open/1000_ticket_result.md:# Ticket 1000 Result
 file:./tickets/open/1000_ticket_review.md:# Review of ticket 1000 (idea) and 1010 (implementation plan)
 file:./tickets/open/1010_ticket.md:# Ticket 1010: Hermes Agent plugin `lynx_blocks`: block-based context editing with `context_ops`
 file:./tickets/open/1010_ticket_result.md:# Ticket 1010 Result
-file:./tickets/open/1016_ticket.md:# Ticket 1016: Compaction: compress() ladder, durable commit, overflow and hygiene
-file:./tickets/open/1016_ticket_result.md:# Ticket 1016 Result
 file:./tickets/open/1017_ticket.md:# Ticket 1017: Fill-level notices, cleanup trigger and SUM via ctx.llm
 file:./tickets/open/1017_ticket_result.md:# Ticket 1017 Result
 file:./tickets/open/1018_ticket.md:# Ticket 1018: End-to-end test in tmux session hermes and measurement log

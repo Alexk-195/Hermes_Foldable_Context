@@ -3,3 +3,4 @@ version: 0.1.0
 description: "Block-based context editing: persistent knowledge tree, block IDs and the context_ops tool (context engine)"
 provides_hooks:
   - pre_llm_call
+  - transform_tool_result

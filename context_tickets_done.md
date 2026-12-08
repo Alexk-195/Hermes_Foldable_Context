@@ -23,4 +23,6 @@ file:./tickets/done/1014_ticket.md:# Ticket 1014: Knowledge tree database and op
 file:./tickets/done/1014_ticket_result.md:# Ticket 1014 Result
 file:./tickets/done/1015_ticket.md:# Ticket 1015: Context engine: rendering, context_ops tool, protection rules, usage log
 file:./tickets/done/1015_ticket_result.md:# Ticket 1015 Result
+file:./tickets/done/1016_ticket.md:# Ticket 1016: Compaction: compress() ladder, durable commit, overflow and hygiene
+file:./tickets/done/1016_ticket_result.md:# Ticket 1016 Result
 
