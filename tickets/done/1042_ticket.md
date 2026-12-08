@@ -39,7 +39,7 @@ is needed in addition (it pins the endpoint even if `service_tier` were dropped;
   model uses `context_ops` sensibly (it is a smaller model: watch for invalid ops and echoed IDs).
 
 ## Acceptance Criteria
-- [ ] Requests served by PrimeIntellect with `service_tier: flex`, verified via the generation endpoint
-- [ ] Billed price matches 0.075 / 0.25 / 0.015 $/MT (or the difference is reported)
-- [ ] Tool calls and `context_ops` work with this model
-- [ ] Config backup exists; change and observations documented in the result
+- [x] Requests served by PrimeIntellect with `service_tier: flex`, verified via the generation endpoint
+- [x] Billed price matches 0.075 / 0.25 / 0.015 $/MT (or the difference is reported)
+- [x] Tool calls and `context_ops` work with this model
+- [x] Config backup exists; change and observations documented in the result
