@@ -62,6 +62,6 @@ do not commit; fill in `tickets/open/1060_ticket_result.md` (what was written, b
 count, sources of all numbers).
 
 ## Acceptance Criteria
-- [ ] `docs/paper/lynx_blocks.tex` and `docs/paper/lynx_blocks.pdf` exist; `latexmk -pdf` builds without errors
-- [ ] Paper structure as above, with at least two figures and two tables
-- [ ] Every number traceable to a ticket or the database; limits stated honestly
+- [x] `docs/paper/lynx_blocks.tex` and `docs/paper/lynx_blocks.pdf` exist; `latexmk -pdf` builds without errors
+- [x] Paper structure as above, with at least two figures and two tables
+- [x] Every number traceable to a ticket or the database; limits stated honestly
