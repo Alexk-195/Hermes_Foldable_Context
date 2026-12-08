@@ -26,6 +26,6 @@ and a second YAML dialect to maintain.
   for the settings file.
 
 ## Acceptance Criteria
-- [ ] No hand-written YAML parser left; PyYAML reads the file
-- [ ] Without PyYAML: defaults + environment, one clear error if a file exists
-- [ ] Both suites green (count the skipped tests in the result)
+- [x] No hand-written YAML parser left; PyYAML reads the file
+- [x] Without PyYAML: defaults + environment, one clear error if a file exists
+- [x] Both suites green (count the skipped tests in the result)
