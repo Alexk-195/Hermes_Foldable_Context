@@ -3,6 +3,7 @@
 
 file:./tickets/open/1000_ticket.md:# Ticket 1000: Explore LLM-refined agent context via encoded hints
 file:./tickets/open/1000_ticket_result.md:# Ticket 1000 Result
+file:./tickets/open/1000_ticket_review.md:# Review of ticket 1000 (idea) and 1010 (implementation plan)
 file:./tickets/open/1010_ticket.md:# Ticket 1010: Hermes Agent plugin `lynx_blocks`: block-based context editing with `context_ops`
 file:./tickets/open/1010_ticket_result.md:# Ticket 1010 Result
 

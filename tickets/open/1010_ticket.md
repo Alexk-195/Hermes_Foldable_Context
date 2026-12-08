@@ -6,6 +6,10 @@ change its own context through one tool, `context_ops`, that takes a string with
 operations. All decisions and facts this ticket needs are collected below. The analyses behind them are in
 1001 (`1001_ticket_hermes_agent.md`), 1002 (`1002_ticket_result.md`) and ticket 1000 ("Decisions").
 
+**Target use case:** an agent that runs on a cheap model in a session that never ends: the context is not
+reset, it is only modified. Usability and a context that stays useful for a long time come first; extra cost
+(cache misses, the SUMMARIZE call) is accepted. Saving money is not the goal of this prototype.
+
 All Hermes paths are relative to the Lynx source `hermes_agent/` (search with the `Lynx_Search_Agents` MCP
 tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that index only.
 
@@ -25,9 +29,11 @@ tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that inde
    `lynx_index/src/lynxindex/Uid.java`, lynx_index ticket 2880 (read with the `lynx_index_local` MCP server,
    source `lynx_index`). Port it to Python with the same test vectors. A typo gives "invalid ID (probable
    typo)", an unknown but valid ID gives "unknown ID": two different error messages.
-5. **FOLD instead of DROP.** FOLD is the normal way to shrink and is lossless. DROP only when a user message
-   asks to forget something; it must name that user block (`DRP B-x u=B-y`), the engine checks that `B-y` is a
-   real user message.
+5. **FOLD instead of DROP.** FOLD is the normal way to shrink and is lossless; it can fold several blocks into
+   one stub, also stubs of earlier folds (group fold). DROP removes stubs that are no longer needed (folded
+   blocks, summaries): their content stays in the database and their key stays loadable. DROP of an unfolded
+   original block only when a user message asks to forget something; it must name that user block
+   (`DRP B-x u=B-y`), the engine checks that `B-y` is a real user message.
 6. **The LLM is told the fill level** only when needed, without breaking the cache:
    - at the start of a turn through the plugin hook `pre_llm_call`: its returned text is appended to the current
      user message and stored with it (`agent/turn_context.py` L912-936, F-29RVX; docs
@@ -50,25 +56,36 @@ tools, `source="hermes_agent"`). The Lynx UIDs (`F-...`) are valid for that inde
    the plugin's SQLite database. DROP only removes a block from the context and makes it unavailable to LOAD
    and search; the row stays in the database, marked `dropped` with the authorising user block. This gives a
    full audit trail and lets every context state be reconstructed and replayed for the evaluation.
+10. **Every change leaves an exact trace.** The LLM never changes the context without a record of what was done:
+    every op (applied or rejected) is in the database with the raw DSL line, the `context_ops` call and its
+    result stay in the context as normal blocks, and every stub names the block IDs it stands for. No REPL: an
+    op that silently rewrites a block's text without a trace is not offered.
 
 ## Operations (DSL in the `context_ops` argument)
 
 One op per line. Each op has a **three-letter code** to save tokens; the rest of the line after the fixed
 fields is free text (single line). Field names are one letter too (`c=` context, `r=` replace, `u=` the
-authorising user block). The long names (`FOLD`, `REPL`, ...) are accepted as aliases, because models will
+authorising user block). The long names (`FOLD`, `LOAD`, ...) are accepted as aliases, because models will
 sometimes write them; the database stores the canonical code.
 
 | Code | Op | Syntax | Effect |
 |---|---|---|---|
-| `FLD` | FOLD | `FLD B-x key stub` | store the block under `key`, leave `[B-x folded -> key] stub` |
-| `RPL` | REPL | `RPL B-x text` | replace the visible text; internally a FOLD, the original stays loadable |
+| `FLD` | FOLD | `FLD B-x key stub` / `FLD B-a..B-d key stub` / `FLD B-a,B-c,B-f key stub` | store the blocks under `key`, leave one stub `[FLD B-a..B-d -> key] stub` at the position of the first block; the others vanish from the context |
 | `LOD` | LOAD | `LOD key` / `LOD F-...` / `LOD C-...` | insert a stored block, or a Lynx file or chunk, as the tool result |
-| `DRP` | DROP | `DRP B-x u=B-y` | remove from the context, no stub, not loadable any more; only with a user block that asks for it. The block stays in the database, marked `dropped` |
+| `DRP` | DROP | `DRP B-x` (stub or summary) / `DRP B-x u=B-y` (original) | remove from the context, no stub. A stub or summary can be dropped freely; its key stays loadable. An original block only with a user block that asks to forget it; then it is not loadable any more. The row always stays in the database, marked `dropped` |
 | `SUM` | SUMMARIZE | `SUM c=B-a,B-b r=B-c..B-f focus text` | separate LLM call writes a summary of the `r` blocks, reading the `c` blocks as background; the summary becomes a new block that replaces the `r` blocks; we append the source list |
+
+**FOLD in detail:**
+- Several blocks: a range `B-a..B-d` (all blocks from a to d in context order) or a list. One `key`, one stub
+  written by the LLM; the engine adds the source IDs to the stub, so the stub always says what it stands for.
+- Group fold: the blocks may themselves be stubs of earlier folds. The new key then holds the member keys;
+  `LOD key` gives back the member stubs (one level), and `LOD` on a member key the originals. So a long session
+  can fold its history step by step into fewer and fewer stubs without losing anything.
+- Tool calls and their results are always folded together.
 
 Example of one `context_ops` argument:
 ```
-FLD B-7K3Q parser_notes Parser von foo.py analysiert, Bug in parse_args
+FLD B-7K3Q..B-2N8P parser_notes Parser von foo.py analysiert, Bug in parse_args
 SUM r=B-8M2X..B-9A4D Tests und Fixes zu parse_args, Dateinamen behalten
 LOD parser_notes
 ```
@@ -94,18 +111,22 @@ short and allow ranges (`..`) wherever several blocks are named.
 - Rules: `replace` must not contain protected blocks; a tool call and its result are replaced together or not
   at all; `ctx` may contain protected blocks (read only). Model: the main model by default, configurable; its
   tokens and cache numbers are logged as their own `usage` rows.
-- Differs from REPL: with REPL the main LLM writes the text itself (costs its output tokens, good for one
-  block); SUMMARIZE condenses several blocks without the main LLM writing the summary. The emergency
-  `compress()` can use SUMMARIZE as well.
+- Differs from a multi-block FOLD: with FOLD the main LLM writes a short stub itself; SUMMARIZE produces a
+  real summary through a separate call, so the main LLM need not write it. The emergency `compress()` can use
+  SUMMARIZE as well.
 
 Validation per op, independently: ID shape and check character, ID exists, block not protected, key exists
 (LOAD), user block is a real user message (DROP), `replace` blocks unprotected and pairs complete (SUMMARIZE). A rejected op does not stop the others. Exact syntax,
 quoting and limits are part of sub-ticket 1012.
 
-**Protected, never changed:** system prompt (`messages[0]`), real user messages (use the helpers
-`session_rules/turns.py::_is_real_user_turn` L715-722, F-5T33X, and
-`conversation_compression.py::_is_real_user_message` L2106-2115, F-2A1SP; `role == "user"` alone is not
-enough, because skills and `/steer` also inject user rows), the running turn (`turn_start`), and the last N turns.
+**Protected, never changed:** the system prompt (`messages[0]`), the current user message and the last N
+real user messages, and inside the running turn the last K tool pairs. Older user messages can be folded (the
+session never ends, so everything must eventually be foldable), but never dropped without a user request. To
+tell real user messages from injected ones use the helpers `session_rules/turns.py::_is_real_user_turn`
+L715-722, F-5T33X, and `conversation_compression.py::_is_real_user_message` L2106-2115, F-2A1SP;
+`role == "user"` alone is not enough, because skills and `/steer` also inject user rows. Protecting the whole
+running turn would block the main use: in agentic work most of the context grows inside one turn (critical
+review, `1000_ticket_review.md`). N and K are configurable; start values N = 2, K = 3.
 A tool call and its tool result are folded together, never split (strict providers reject split pairs).
 
 ## Hermes integration points
@@ -132,8 +153,12 @@ A tool call and its tool result are folded together, never split (strict provide
 2. **`context_ops` call**: parse, validate, apply to the fold map immediately (the next request already shows
    the result), persist the originals in the plugin store, return a short report including the fill level.
 3. **Durable commit**: `should_compress_preflight()` returns True when request-only folds exist. Hermes then
-   calls `compress()` once at turn start. It returns the stored list with the folds written in. The rendered
-   text must be byte-identical to the request-only rendering, so the commit costs no extra cache miss.
+   calls `compress()` once at turn start. It returns the stored list with the folds written in. Our own
+   rendering of the messages must be byte-identical to the request-only rendering. The commit still costs a
+   cache miss: Hermes rebuilds the system prompt after every compaction (`_invalidate_system_prompt`,
+   `_build_system_prompt`, `agent/conversation_compression.py` L3010, L3034, F-2A1SP) and writes a todo
+   snapshot into the last user row (`_fold_todo_snapshot` L2919). This is accepted for the target use case;
+   commits are therefore batched (at most one per turn) and preferably done when the cache is cold.
 4. **Cleanup trigger**: the engine tracks the real size from `update_from_response` and its own fold-aware
    estimate. Above the cleanup line (e.g. 60-70 % of the window) it injects a notice (decision 6) asking the
    LLM to clean up with `context_ops`.
@@ -148,8 +173,9 @@ A tool call and its tool result are folded together, never split (strict provide
 6. **Block and operation database** (SQLite under `$HERMES_HOME/plugins/lynx_blocks/`), append-only, no
    `DELETE`:
    - `blocks`: block ID, session, `message_uid`, role/kind, content hash, created at;
-   - `block_versions`: every content version of a block (original, REPL text, stub), so nothing is lost;
-   - `block_state`: current state per block (`visible`, `folded`, `replaced`, `dropped`) with the op that set it;
+   - `block_versions`: every content version of a block (original, stub, summary), so nothing is lost;
+   - `block_state`: current state per block (`visible`, `folded`, `summarized`, `dropped`) with the op that set
+     it, and for folds the group (key) the block belongs to;
    - `ops`: every operation in order: raw DSL line, parsed op, author (main LLM or emergency
      `compress()`), turn, result (`applied` / `rejected` + reason), fill level before and after;
    - `memory`: FOLD keys and their content for LOAD (dropped blocks are excluded from LOAD and search);
@@ -195,8 +221,11 @@ result is not stored durably for plugins.
 ## Measurement
 
 Log per API call: `prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, rendered size, number of folded
-blocks, and the position of the first changed block (predicted cache break). No A/B comparison: the log is
-for observing and debugging the plugin's own behaviour (fill level over time, cache hits and misses per op).
+blocks, and the position of the first changed block (predicted cache break). The log is for observing and
+debugging the plugin's own behaviour (fill level over time, cache hits and misses per op).
+
+A/B comparison later, not part of this ticket: the same task with and without the plugin, comparing tokens
+and context size over the run.
 
 ## Sub-tickets
 
@@ -210,11 +239,13 @@ for observing and debugging the plugin's own behaviour (fill level over time, ca
 
 ## Acceptance Criteria
 - [ ] Plugin loads in Hermes with `context.engine: lynx_blocks`; IDs are rendered from the first request
-- [ ] `context_ops` applies FOLD, REPL, LOAD, DROP, SUMMARIZE immediately; typo and unknown IDs are rejected with distinct
+- [ ] `context_ops` applies FLD (one and several blocks, group fold), LOD, DRP, SUM immediately; typo and unknown IDs are rejected with distinct
       messages; protected blocks cannot be changed
 - [ ] Every block version and every operation (also rejected ones) is in SQLite; DROP keeps the row, marked
       `dropped`; no code path deletes rows (test)
-- [ ] Durable commit and request-only rendering give byte-identical prompts (test)
+- [ ] Durable commit and request-only rendering give byte-identical message rendering (test; the system prompt
+      rebuilt by Hermes is excluded)
+- [ ] Every stub names its source block IDs; every op is traceable from the database and the context (test)
 - [ ] Overflow and gateway hygiene go through our `compress()` and never end in `compression_exhausted` (test)
 - [ ] Cache read/write tokens are logged per call
 

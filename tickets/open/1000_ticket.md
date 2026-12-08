@@ -43,6 +43,17 @@ This is an exploration ticket. Its outcome is a decision and a prototype, not a 
   delegating cleanup to a smaller model.
 - **New op SUMMARIZE**: a separate LLM call summarises several blocks (`replace`), optionally reading extra
   `ctx` blocks; the summary replaces them as a new block, and the engine appends the source block IDs.
+- **Target use case**: an agent on a cheap model in a session that never ends and is only modified.
+  Usability comes before cost; extra cost for cache misses and SUMMARIZE is accepted.
+- **Op set**: FLD (one or several blocks into one stub, also group folds of stubs), LOD, DRP, SUM, with
+  three-letter codes. REPL is removed: it is too close to FOLD and rewrites text without a trace.
+- **DROP**: stubs and summaries can be dropped freely (content stays loadable); an unfolded original only on
+  user request. Rows are never deleted from the database.
+- **Exact trace**: every change is recorded (database, the `context_ops` call in the context, source IDs in
+  every stub).
+- **A/B comparison later**: the same task with and without the plugin, comparing tokens and context size.
+- Critical review: `1000_ticket_review.md` (verdict "change direction"); its findings on cache cost (durable
+  commit is not cache-neutral in Hermes) and protection rules (running turn must be foldable) are taken into 1010.
 - Implementation: ticket 1010 (Hermes plugin `lynx_blocks`).
 
 ## Related Tickets
