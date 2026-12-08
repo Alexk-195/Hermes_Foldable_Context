@@ -27,4 +27,12 @@ file:./tickets/done/1016_ticket.md:# Ticket 1016: Compaction: compress() ladder,
 file:./tickets/done/1016_ticket_result.md:# Ticket 1016 Result
 file:./tickets/done/1017_ticket.md:# Ticket 1017: Fill-level notices, cleanup trigger and SUM via ctx.llm
 file:./tickets/done/1017_ticket_result.md:# Ticket 1017 Result
+file:./tickets/done/1018_ticket.md:# Ticket 1018: End-to-end test in tmux session hermes and measurement log
+file:./tickets/done/1018_ticket_result.md:# Ticket 1018 Result
+file:./tickets/done/1019_ticket.md:# Ticket 1019: Config file for lynx_blocks settings
+file:./tickets/done/1019_ticket_result.md:# Ticket 1019 Result
+file:./tickets/done/1021_ticket.md:# Ticket 1021: Rejection messages for protected blocks name the rule and the way out
+file:./tickets/done/1021_ticket_result.md:# Ticket 1021 Result
+file:./tickets/done/1026_ticket.md:# Ticket 1026: DRP always allowed, u= optional
+file:./tickets/done/1026_ticket_result.md:# Ticket 1026 Result
 

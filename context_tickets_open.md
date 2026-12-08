@@ -6,14 +6,8 @@ file:./tickets/open/1000_ticket_result.md:# Ticket 1000 Result
 file:./tickets/open/1000_ticket_review.md:# Review of ticket 1000 (idea) and 1010 (implementation plan)
 file:./tickets/open/1010_ticket.md:# Ticket 1010: Hermes Agent plugin `lynx_blocks`: block-based context editing with `context_ops`
 file:./tickets/open/1010_ticket_result.md:# Ticket 1010 Result
-file:./tickets/open/1018_ticket.md:# Ticket 1018: End-to-end test in tmux session hermes and measurement log
-file:./tickets/open/1018_ticket_result.md:# Ticket 1018 Result
-file:./tickets/open/1019_ticket.md:# Ticket 1019: Config file for lynx_blocks settings
-file:./tickets/open/1019_ticket_result.md:# Ticket 1019 Result
 file:./tickets/open/1020_ticket.md:# Ticket 1020: LOD of large blocks: no per-call limit, only the cleanup line; partial LOD
 file:./tickets/open/1020_ticket_result.md:# Ticket 1020 Result
-file:./tickets/open/1021_ticket.md:# Ticket 1021: Rejection messages for protected blocks name the rule and the way out
-file:./tickets/open/1021_ticket_result.md:# Ticket 1021 Result
 file:./tickets/open/1022_ticket.md:# Ticket 1022: Emergency brake inside a tool loop and repeated cleanup notices
 file:./tickets/open/1022_ticket_result.md:# Ticket 1022 Result
 file:./tickets/open/1023_ticket.md:# Ticket 1023: Block ID rendering that the model does not imitate
@@ -22,6 +16,4 @@ file:./tickets/open/1024_ticket.md:# Ticket 1024: Emergency folds as summaries; 
 file:./tickets/open/1024_ticket_result.md:# Ticket 1024 Result
 file:./tickets/open/1025_ticket.md:# Ticket 1025: LLM abstracts for large leaves as abstract_of blocks
 file:./tickets/open/1025_ticket_result.md:# Ticket 1025 Result
-file:./tickets/open/1026_ticket.md:# Ticket 1026: DRP always allowed, u= optional
-file:./tickets/open/1026_ticket_result.md:# Ticket 1026 Result
 
