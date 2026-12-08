@@ -17,6 +17,6 @@ Sub-ticket of 1030. To watch the context ops while Hermes works, the user curren
 - Test with `--once` against a temp DB with a few ops rows.
 
 ## Acceptance Criteria
-- [ ] `scripts/watch_ops.py --once` prints the latest ops of a session
-- [ ] Documented in `CONTRIBUTING.md`
-- [ ] Test green
+- [x] `scripts/watch_ops.py --once` prints the latest ops of a session
+- [x] Documented in `CONTRIBUTING.md`
+- [x] Test green
