@@ -1,0 +1,234 @@
+# @file_purpose End-to-end tests of run_context_ops on a fake conversation: FLD LOD DRP SUM with a fake summariser, protection, split pairs, typo and unknown IDs, LOD content once, fill level, op log
+# @keywords test_context_ops_tool run_context_ops EngineConfig stub_summariser fill_line protection keep_users keep_pairs LOD once tool result leaf fake summariser room cleanup_fraction
+import json
+
+import pytest
+
+import block_id
+import message_blocks as mb
+from context_ops_tool import TOOL_SCHEMA, EngineConfig, fill_line, run_context_ops, stub_summariser
+from conv_helpers import Conv, real_user
+from tree_store import Store
+
+S = "sess"
+
+
+@pytest.fixture
+def store(lynx_blocks_db):
+    return Store()
+
+
+def fake_sum(context_texts, replace_texts, focus):
+    return "short [%s]" % focus
+
+
+class Session:
+    """A fake agent loop: request() is what select_context renders, ops() runs a context_ops call and, like Hermes,
+    appends the call row and its tool result row to the conversation."""
+
+    def __init__(self, store, **cfg):
+        self.store, self.conv, self.known = store, Conv(), {}
+        self.cfg = EngineConfig(**cfg)
+
+    def request(self):
+        return mb.build_request(self.store, S, self.conv.request(), self.conv.clones(), known=self.known)
+
+    def names(self, rows):
+        by = mb.register_messages(self.store, S, self.conv.clones(), None, self.known)
+        return [block_id.encode(by[r["message_uid"]]) for r in rows]
+
+    def ops(self, text, **kw):
+        kw.setdefault("summariser", fake_sum)
+        a = self.conv.assistant("", tool_calls=[{"id": "ops%d" % len(self.conv.rows), "type": "function", "function": {
+            "name": "context_ops", "arguments": json.dumps({"ops": text})}}])
+        out = run_context_ops(self.store, S, {"ops": text}, self.conv.clones(), config=self.cfg,
+                              is_real_user_msg=real_user, **kw)
+        self.conv.add("tool", out, tool_call_id=a["tool_calls"][0]["id"])
+        return out
+
+
+def big(session, n=8):
+    """A user message, n tool pairs and a final answer, then 3 more user turns so the early rows are unprotected."""
+    c = session.conv
+    c.user("task: " + "t" * 200)
+    pairs = [c.call(result="result %d " % i + "r" * 300) for i in range(n)]
+    c.assistant("answer " + "a" * 100)
+    for i in range(3):
+        c.user("followup %d" % i)
+        c.assistant("reply %d" % i)
+    c.user("current question")
+    return pairs
+
+
+def test_schema_is_short_and_names_the_codes():
+    desc = TOOL_SCHEMA["description"]
+    assert TOOL_SCHEMA["name"] == "context_ops" and TOOL_SCHEMA["parameters"]["required"] == ["ops"]
+    assert len(desc) < 1200
+    for word in ("FLD", "LOD", "DRP", "SUM", "..", "u=", "Protected"):
+        assert word in desc
+
+
+def test_fold_range_end_to_end_and_report(store):
+    s = Session(store)
+    pairs = big(s)
+    first, last = s.names([pairs[0][0], pairs[3][1]])
+    before = len(json.dumps(s.request()))
+    out = s.ops("FLD %s..%s early tool work" % (first, last))
+    assert out.startswith("context_ops: 1 applied, 0 rejected")
+    assert "line 1 FLD applied (new block B-" in out and "fill: " in out
+    req = s.request()
+    assert len(json.dumps(req)) < before
+    stub = next(m for m in req if "= FLD" in str(m.get("content")))
+    assert stub["role"] == "user" and "early tool work" in stub["content"]
+    # the call and its result row are ordinary blocks: the call is an assistant leaf, the result a tool leaf after it
+    assert req[-2]["role"] == "assistant" and req[-2]["tool_calls"][0]["function"]["name"] == "context_ops"
+    assert req[-1]["role"] == "tool" and req[-1]["tool_call_id"] == req[-2]["tool_calls"][0]["id"]
+    assert req[-1]["content"].startswith("[B-") and "line 1 FLD applied" in req[-1]["content"]
+    ops = store.op_log(S)
+    real = [o for o in ops if o["code"] != "REG"]
+    assert [o["code"] for o in real] == ["FLD"] and real[0]["raw"].startswith("FLD ") and real[0]["author"] == "main_llm"
+
+
+def test_load_content_arrives_once_in_the_tool_result(store):
+    s = Session(store)
+    pairs = big(s)
+    a0, t0 = s.names([pairs[0][0], pairs[0][1]])
+    stub = s.ops("FLD %s..%s tool work" % (a0, t0))
+    node = [r for r in store.render(S) if r.kind == "fold"][0]
+    out = s.ops("LOD %s" % block_id.encode(node.block_id))
+    assert "line 1 LOD applied" in out
+    marker = "result 0 " + "r" * 300
+    assert out.count(marker) == 1
+    req = s.request()
+    assert sum(json.dumps(m).count(marker) for m in req) == 1  # not rendered a second time as a loaded block
+    assert all(r.kind != "loaded" for r in store.render(S))
+    loaded = store.conn.execute("SELECT id FROM blocks WHERE kind = 'loaded'").fetchall()
+    assert len(loaded) == 1 and "[LOD %s]" % a0 in store.content(loaded[0][0])
+    assert store.targets(loaded[0][0], "loaded_from")  # traceable to the loaded blocks
+    # the result row can be folded again like any tool result
+    t_names = s.names([s.conv.rows[-1]])
+    s.ops("LOD %s" % block_id.encode(node.block_id))  # something newer so the old call is outside the newest pairs
+    for _ in range(3):
+        s.ops("LOD B-ZZZZZ")
+    out = s.ops("FLD %s folded again" % t_names[0])
+    assert "rejected" in out  # a result is folded together with its call, never alone
+
+
+def test_pair_must_be_folded_together_and_typos_differ_from_unknown(store):
+    s = Session(store)
+    pairs = big(s)
+    a, t = s.names(pairs[1])
+    assert "tool call and result must be handled together" in s.ops("FLD %s lonely" % t)
+    assert "tool call and result must be handled together" in s.ops("DRP %s" % a)
+    out = s.ops("FLD B-1Z2 bad\nFLD %s unknown" % block_id.encode(99999))
+    assert "invalid" in out.lower() and "unknown ID" in out
+    assert "2 rejected" in out
+
+
+def test_protected_blocks_are_rejected(store):
+    s = Session(store, keep_users=2, keep_pairs=3)
+    pairs = big(s, n=6)
+    users = [r for r in s.conv.rows if r["role"] == "user"]
+    names = s.names(users)
+    for protected in names[-3:]:
+        out = s.ops("FLD %s nope" % protected)
+        assert "protected, cannot be changed" in out
+    out = s.ops("FLD %s old user message folded" % names[0])
+    assert "line 1 FLD applied" in out  # older user messages can be folded
+    s2 = Session(store)
+    # newest K pairs of the running turn: the context_ops call itself is protected on top and not counted
+    s2.conv.user("task")
+    run = [s2.conv.call(result="r%d" % i) for i in range(5)]
+    outs = []
+    for i, (a, t) in enumerate(run):
+        an, tn = s2.names([a, t])
+        outs.append("FLD %s..%s pair %d" % (an, tn, i))
+    out = s2.ops("\n".join(outs))
+    lines = out.splitlines()[1:6]
+    assert [("applied" in l) for l in lines] == [True, True, False, False, False], out
+    assert all("protected, cannot be changed" in l for l in lines[2:])
+
+
+def test_drp_stub_user_request_and_original_rules(store):
+    s = Session(store)
+    pairs = big(s)
+    names = s.names([pairs[0][0], pairs[0][1]])
+    s.ops("FLD %s..%s work" % tuple(names))
+    node = [r for r in store.render(S) if r.kind == "fold"][0]
+    assert "line 1 DRP applied" in s.ops("DRP %s" % block_id.encode(node.block_id))
+    userrows = [r for r in s.conv.rows if r["role"] == "user"]
+    un = s.names(userrows)
+    out = s.ops("DRP %s" % un[1])
+    assert "original block" in out and "u=" in out
+    out = s.ops("DRP %s u=%s" % (un[1], un[-1]))
+    assert "line 1 DRP applied" in out
+    injected = s.conv.user("steer text", injected=True)
+    inj = s.names([injected])[0]
+    old = s.names([pairs[1][0], pairs[1][1]])
+    out = s.ops("DRP %s..%s u=%s" % (old[0], old[1], inj))
+    assert "not a real user message" in out
+    assert not any(str(m.get("content")).startswith("[%s]" % un[1]) for m in s.request())  # gone, the file stays
+    assert store.info(block_id.decode(un[1])) is not None
+
+
+def test_sum_with_fake_summariser_and_stub_and_rejections(store):
+    s = Session(store)
+    pairs = big(s)
+    a, t = s.names([pairs[2][0], pairs[4][1]])
+    seen = {}
+
+    def summariser(context, replace, focus):
+        seen.update(context=context, replace=replace, focus=focus)
+        return "tiny summary"
+
+    ctx = s.names([s.conv.rows[0]])[0]
+    out = s.ops("SUM c=%s r=%s..%s keep names" % (ctx, a, t), summariser=summariser)
+    assert "line 1 SUM applied (new block B-" in out
+    assert seen["focus"] == "keep names" and seen["context"][0].startswith("[%s]" % ctx) and len(seen["replace"]) == 6
+    req = s.request()
+    node = next(m for m in req if "tiny summary" in str(m.get("content")))
+    assert node["role"] == "user" and "[sources: " in node["content"]
+    # no summariser: clear reason; the stub is opt in
+    a2, t2 = s.names([pairs[5][0], pairs[5][1]])
+    assert "no summariser available" in s.ops("SUM r=%s..%s x" % (a2, t2), summariser=None)
+    s.cfg.sum_stub = True
+    out = s.ops("SUM r=%s..%s x" % (a2, t2), summariser=None)
+    assert "line 1 SUM applied" in out
+    assert stub_summariser([], ["a" * 100], "")[:20] == "Summary (stub, no LL"
+    # a summary that is not shorter is rejected
+    a3, t3 = s.names([pairs[6][0], pairs[6][1]])
+    assert "not shorter" in s.ops("SUM r=%s..%s x" % (a3, t3), summariser=lambda c, r, f: "x" * 5000)
+
+
+def test_load_limits_and_room(store):
+    s = Session(store, max_load_chars=100)
+    pairs = big(s)
+    a, t = s.names(pairs[0])
+    s.ops("FLD %s..%s work" % (a, t))
+    node = [r for r in store.render(S) if r.kind == "fold"][0]
+    out = s.ops("LOD %s" % block_id.encode(node.block_id))
+    assert "too large to load" in out and "limit 100" in out
+    s.cfg.max_load_chars = 20000
+    # the room before the cleanup line: a tiny window leaves no room
+    out = s.ops("LOD %s" % block_id.encode(node.block_id), context_length=100)
+    assert "room left" in out
+    out = s.ops("LOD %s" % block_id.encode(node.block_id), context_length=1_000_000)
+    assert "line 1 LOD applied" in out and "% of the 1000000-token window" in out
+
+
+def test_bad_arguments_and_empty(store):
+    s = Session(store)
+    big(s)
+    run = lambda args, msgs="live": run_context_ops(store, S, args, s.conv.clones() if msgs == "live" else msgs,
+                                                     config=s.cfg, is_real_user_msg=real_user)
+    assert "must be a string" in run({"ops": 5})
+    assert "must be a string" in run(None)
+    assert "no ops given" in run({"ops": "\n\n"})
+    assert "not available" in run({"ops": "LOD B-1"}, msgs=None)
+    assert "no session" in run_context_ops(store, None, {"ops": "x"}, [], config=s.cfg, is_real_user_msg=real_user)
+    assert "rejected" in run({"ops": "nonsense"})
+
+
+def test_fill_line():
+    assert fill_line(4000, 0).startswith("fill: 4000 characters (about 1000 tokens;")
+    assert "50% of the 2000-token window" in fill_line(4000, 2000)

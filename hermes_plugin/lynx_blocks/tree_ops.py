@@ -80,7 +80,7 @@ class _Call:
     """State of one apply_ops call: the working frontier and the limits."""
 
     def __init__(self, store, tx, session, frontier, protected, is_real_user, summariser, max_ids, max_load_chars,
-                 room_chars, pool, presums=None):
+                 room_chars, pool, presums=None, loaded_to_frontier=True):
         self.store, self.tx, self.session = store, tx, session
         self.presums = presums or {}  # id(SumOp) -> result of presummarize
         self.pool = pool  # kind -> reserved block numbers not yet used
@@ -93,6 +93,7 @@ class _Call:
         self.max_load_chars = max_load_chars
         self.room_chars = room_chars
         self.loaded_total = 0  # characters loaded by earlier LOD ops of this call
+        self.loaded_to_frontier = loaded_to_frontier
 
     def take(self, kind):
         """A reserved block number for a new node (reserved before the transaction, one per FLD/SUM/LOD op)."""
@@ -316,7 +317,8 @@ class _Call:
         new = self.tx.new_block(self.take("loaded"), text, op_id)
         for i, b in enumerate(items):
             self.tx.add_edge(new, b, "loaded_from", i, op_id)
-        self.frontier = self.frontier + [new]
+        if self.loaded_to_frontier:
+            self.frontier = self.frontier + [new]
         self.loaded_total += total
         return new, text, ("skipped: " + "; ".join(skipped)) if skipped else ""
 
@@ -334,7 +336,7 @@ def _parsed(op):
 
 def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=(), is_real_user=None,
               summariser=None, max_ids=DEFAULT_LIMITS.max_ids, max_load_chars=DEFAULT_MAX_LOAD_CHARS,
-              room_chars=None):
+              room_chars=None, loaded_to_frontier=True):
     """Apply parsed ops (output of ``ops_parser.parse_ops``, :class:`LineError` entries included) in order, in one
     transaction; returns one :class:`OpResult` per entry. Every entry is logged in ``ops``.
 
@@ -342,7 +344,10 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
     ``block number -> bool`` (or a set) telling real user messages from injected ones. ``summariser``:
     ``f(context_texts, replace_texts, focus) -> str``. ``max_ids``: limit on blocks after range resolution.
     ``max_load_chars`` / ``room_chars``: LOD limit per call and room left before the cleanup line (None = no limit);
-    sizes are rendered characters. An exception (storage problem) rolls the whole call back.
+    sizes are rendered characters. ``loaded_to_frontier``: a LOD result block is appended to the frontier (default); with
+    False it is only recorded (file, ``loaded_from`` edges, ``OpResult.content``) and the caller delivers the text itself
+    (ticket 1015: the ``context_ops`` tool result row carries the content and is the leaf). An exception (storage problem)
+    rolls the whole call back.
     """
     results = []
     kinds = {"FLD": "fold", "SUM": "summary", "LOD": "loaded"}
@@ -361,7 +366,7 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
                     presums[id(op)] = pre
     with store.transaction(numbers) as tx:
         call = _Call(store, tx, session, store.frontier(session), protected, is_real_user, summariser, max_ids,
-                     max_load_chars, room_chars, pool, presums)
+                     max_load_chars, room_chars, pool, presums, loaded_to_frontier)
         fill = store._fill(call.frontier)
         for op in ops:
             op_id = tx.next_op_id()

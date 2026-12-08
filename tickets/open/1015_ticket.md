@@ -17,10 +17,10 @@ Sub-ticket of 1010. The Hermes `ContextEngine` that connects the knowledge tree 
   `tests/agent/test_plugin_context_engine_init.py` and `tests/agent/test_context_engine_message_uid.py`.
 
 ## Acceptance Criteria
-- [ ] Same database state gives byte-identical rendering (test)
-- [ ] `context_ops` works end to end on a mocked provider: FLD, LOD, DRP, SUM (with a fake summariser)
-- [ ] Protected blocks and split tool pairs are rejected (test)
-- [ ] A cloned engine sees the folds made by another instance (test)
+- [x] Same database state gives byte-identical rendering (test)
+- [x] `context_ops` works end to end on a mocked provider: FLD, LOD, DRP, SUM (with a fake summariser)
+- [x] Protected blocks and split tool pairs are rejected (test)
+- [x] A cloned engine sees the folds made by another instance (test)
 
 ## Related Tickets
 - Blocks: 1016, 1017

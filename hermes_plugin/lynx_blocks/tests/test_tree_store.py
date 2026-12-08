@@ -213,3 +213,11 @@ def test_reserve_commits_before_file_is_written(lynx_blocks_db, monkeypatch):
     monkeypatch.setattr(Store, "write_file", spy)
     s.register_leaf("S", "user", "x", "u1")
     assert seen == [1, 0]  # row committed, block_files row (step c) not yet
+
+
+def test_usage_count_per_session(lynx_blocks_db):
+    store = make_store(lynx_blocks_db)
+    store.log_usage("A", 1, 10, 0, 0, 5)
+    store.log_usage("A", 2, 12, 1, 2, 6)
+    store.log_usage("B", 1, 1, 0, 0, 1)
+    assert store.usage_count("A") == 2 and store.usage_count("B") == 1 and store.usage_count("C") == 0

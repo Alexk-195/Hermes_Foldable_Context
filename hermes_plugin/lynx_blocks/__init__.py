@@ -16,6 +16,7 @@ def _load_engine_module():
         from . import engine
         return engine
     path = Path(__file__).with_name("engine.py")
+    sys.path.insert(0, str(path.parent))  # sibling modules are imported as top-level modules in this case
     spec = importlib.util.spec_from_file_location("lynx_blocks_engine", path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod

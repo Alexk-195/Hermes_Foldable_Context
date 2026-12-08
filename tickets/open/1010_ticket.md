@@ -116,7 +116,9 @@ sometimes write them; the database stores the canonical code.
   result lists each item with its size, so the LLM can ask again for a smaller set. Both limits are
   configurable.
 - The loaded content arrives as the `context_ops` tool result, each item headed by its source reference
-  (`[LOD B-7K3Q] ...`), so the result is one new block that can be folded again later.
+  (`[LOD B-7K3Q] ...`), so the result is one new block that can be folded again later. (1015: the tool result row
+  itself is that block, a normal leaf; the `loaded` block of the tree is only the record with its `loaded_from` edges
+  and is not put on the frontier, so the content is rendered exactly once. The tool returns plain text, not JSON.)
 
 Example of one `context_ops` argument:
 ```
@@ -155,7 +157,8 @@ Validation per op, independently: ID shape and check character, ID exists, block
 SUMMARIZE). A rejected op does not stop the others. Exact syntax, quoting and limits: sub-ticket 1013.
 
 **Protected, never changed:** the system prompt (`messages[0]`), the current user message and the last N
-real user messages, and inside the running turn the last K tool pairs. Older user messages can be folded (the
+real user messages (1015: the current one plus N before it), and inside the running turn the last K tool pairs
+(1015: the `context_ops` call being executed is protected on top and not counted among the K). Older user messages can be folded (the
 session never ends, so everything must eventually be foldable), but never dropped without a user request. To
 tell real user messages from injected ones use the helpers `session_rules/turns.py::_is_real_user_turn`
 L715-722, F-5T33X, and `conversation_compression.py::_is_real_user_message` L2106-2115, F-2A1SP;
@@ -184,7 +187,8 @@ A tool call and its tool result are folded together, never split (strict provide
 
 1. **Rendering** (`select_context`, every request): register new Hermes rows as leaf blocks, then render the
    current frontier from the database: each node prefixed with its block ID (`[B-7K3Q] ...`), inner nodes as
-   their stub or summary. Pure function of the database state, so the same state gives the same bytes and the
+   their stub or summary (1015: stubs, summaries and loaded blocks are `user` messages; a visible leaf keeps its
+   request message, so its structure and replay data stay; the request rows are matched to the stored rows from the end). Pure function of the database state, so the same state gives the same bytes and the
    prompt cache stays valid. IDs are rendered from the first request on.
 2. **`context_ops` call**: parse, validate, apply in one database transaction (new nodes, edges, states, new
    frontier version, `ops` rows); the next request already shows the result. Return a short report including

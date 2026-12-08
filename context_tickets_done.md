@@ -19,4 +19,6 @@ file:./tickets/done/1012_ticket.md:# Ticket 1012: Block ID codec: B- prefix, Cro
 file:./tickets/done/1012_ticket_result.md:# Ticket 1012 Result
 file:./tickets/done/1013_ticket.md:# Ticket 1013: context_ops DSL: parser and validation
 file:./tickets/done/1013_ticket_result.md:# Ticket 1013 Result
+file:./tickets/done/1014_ticket.md:# Ticket 1014: Knowledge tree database and op semantics
+file:./tickets/done/1014_ticket_result.md:# Ticket 1014 Result
 

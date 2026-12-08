@@ -376,3 +376,17 @@ def test_sum_after_earlier_op_changed_its_blocks_is_rejected(store):
     f = ok(store, "FLD %s,%s b" % (E(more[0]), E(more[1])))[0]
     res = run(store, "FLD %s,%s c\nSUM r=%s" % (E(f.new_block), E(more[2]), E(f.new_block)), summariser=shorten)
     assert res[1].status == "rejected" and "earlier op" in res[1].reason
+
+
+def test_loaded_block_not_on_frontier_when_the_caller_delivers_it(store):
+    ids = leaves(store, "S", 6)
+    ok(store, "FLD %s..%s early" % (E(ids[0]), E(ids[2])))
+    node = store.frontier("S")[0]
+    res = ok(store, "LOD %s" % E(node), loaded_to_frontier=False)
+    assert res[0].content and res[0].new_block is not None
+    assert res[0].new_block not in store.frontier("S")
+    assert store.frontier("S")[0] == node and len(store.frontier("S")) == 4
+    assert set(store.targets(res[0].new_block, "loaded_from")) == set(ids[:3])
+    assert store.content(res[0].new_block) == res[0].content
+    res = ok(store, "LOD %s" % E(node))  # default: the loaded block is appended to the frontier
+    assert store.frontier("S")[-1] == res[0].new_block

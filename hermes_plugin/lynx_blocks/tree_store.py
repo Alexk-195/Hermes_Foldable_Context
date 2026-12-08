@@ -501,6 +501,10 @@ class Store:
                 "rendered_size, created_at) VALUES (?,?,?,?,?,?,?)",
                 (session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, rendered_size, time.time()))
 
+    def usage_count(self, session):
+        """Number of ``usage`` rows of the session (so the next API call number is this + 1, across instances)."""
+        return self.conn.execute("SELECT COUNT(*) FROM usage WHERE session = ?", (session,)).fetchone()[0]
+
     def op_log(self, session):
         """All ops of the session (applied and rejected) as dicts, oldest first."""
         return [dict(r) for r in self.conn.execute("SELECT * FROM ops WHERE session = ? ORDER BY op_id", (session,))]
