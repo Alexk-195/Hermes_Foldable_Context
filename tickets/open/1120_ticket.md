@@ -2,72 +2,109 @@
 
 ## Goal
 
-The model can narrow a block search (SRC, ticket 1110) by time, not only by keywords. Typical
-need: "what did we do about wezterm last week" or "blocks from today". Today SRC answers only
-"how relevant", never "when".
+The model can narrow a block search (SRC, ticket 1110) by time, not only by keywords. Typical needs are
+"what did we do about wezterm last week" or "blocks from today". Today SRC answers only "how relevant",
+never "when".
 
 ## Interface
 
-Extend the existing `SRC` op, not a new tool. Scope prefix is extended with optional time bounds:
+Extend the existing `SRC` op; do not add a new tool. The time bounds are fields in the same `key=value`
+form as `s=`, `u=`, `r=` and `c=`, and they use the existing field parsing in `ops_parser.py`:
 
 ```
-SRC [s=here|all] [since <date>] [until <date>] <query>
+SRC [s=here|all] [since=<when>] [until=<when>] [<query>]
 ```
 
-- **Dates:** ISO `YYYY-MM-DD` only. `since 2026-12-01` = blocks created at or after 00:00 local
-  time of that day; `until 2026-12-08` = blocks created at or before 23:59:59 local time of that
-  day. `since`/`until` may appear in either order, each at most once; both are optional and
-  independent of `s=`. Invalid dates (wrong format, since > until) are a rejected line with a
-  reason, never an exception.
-- **Query:** unchanged (plain words AND, OR fallback, `"phrase"`/`prefix*` pass-through). An
-  empty query with at least one time bound is allowed and lists the newest blocks in the range
-  (ranked by recency, not bm25); a completely empty SRC stays rejected as today.
-- **Filtering happens in SQL** (`blocks.created_at`, indexed range scan) before/while ranking,
-  not by post-filtering the bm25 pool — the 200-candidate pool must not starve when the range is
-  narrow. If the pool can still fill, keep it; otherwise iterate as today but with the range in
-  the WHERE clause.
-- **Result:** unchanged hit line format, plus the hit's date is already shown, so no format
-  change. The `ops` row logs the bounds (e.g. `s=all since=2026-12-01 until=2026-12-08`) in `raw`.
+- **Fields:**
+  - They come before the query, in any order, each at most once, and each is optional.
+  - A word without `=`, such as `since` in `SRC since when does wezterm crash`, is part of the query and
+    never a field.
+- **`<when>`:**
+  - an absolute date `YYYY-MM-DD`;
+  - or a relative value, computed by the plugin from the real current time:
+    - `today` and `yesterday`;
+    - `<n>h`, `<n>d` or `<n>w` (hours, days, weeks back from now, for example `since=7d`).
+- **Day bounds:** an absolute or day value (`2026-12-01`, `today`, `yesterday`) means:
+  - for `since`: the start of that day, 00:00;
+  - for `until`: the end of that day, 23:59:59.999.
+
+  Relative values in `h`/`d`/`w` are points in time: `since=7d` means now minus 7 × 24 h.
+- **Time zone:** local time is the time zone of the process the plugin runs in. Tests fix it, for example
+  with `TZ` and `time.tzset()`, or by injecting a clock or time zone.
+- **Invalid input:** a wrong format, `since` after `until`, a duplicate field or an unknown value is a
+  rejected line with a reason, never an exception.
+- **Query:** unchanged: plain words joined with AND, OR fallback, `"phrase"` and `prefix*` passed through.
+  - An empty query with at least one time bound is allowed. It lists the newest blocks in the range,
+    newest first (`ORDER BY id DESC`; block IDs grow with time), instead of ranking them by bm25.
+  - A completely empty SRC stays rejected, as today.
+- **Result:** the hit line format is unchanged (it already shows the date).
+  - Every SRC result gets a first line `now: <YYYY-MM-DD HH:MM> (<time zone>)`. The model does not reliably
+    know the current date: the system prompt only holds the session start, and it is frozen in resumed
+    sessions.
+  - If time bounds were given, the line also shows them resolved to absolute times, for example
+    `range: 2026-12-02 10:15 .. now`.
+- **Ops log:** the `ops` row keeps the line as written in `raw` and the resolved bounds in `reason`, next to
+  the number of hits.
 
 ## Rules
 
-- Read-only, as before: no frontier snapshot, no state change; only an `ops` row.
-- Time bounds apply to `created_at` of the block (the time shown in hit lines today), not to file
-  mtime and not to the session's activity window.
-- `s=here` composes with bounds (both filters AND).
-- Dropped-on-user-request blocks are still returned (unchanged from 1110/user decisions).
-- Query limit stays 200 characters and 3 SRC lines per call; the added qualifiers count toward
-  the 200 characters? No — qualifiers are parsed before the query and do not count against the
-  query part, but document the exact grammar in the parser docstring.
-- If SQLite has no FTS5, SRC is rejected as today (bounds do not make it work).
+- **Read-only,** as before: no frontier snapshot and no state change, only an `ops` row.
+- **Filter in SQL:**
+  - The time filter is in the same statement as `MATCH`, as a `WHERE` condition on `blocks.created_at` of
+    the matched row.
+  - The `LIMIT 200` candidate pool is applied after the filter, so a narrow range cannot starve it. Do not
+    filter the bm25 pool afterwards.
+  - No new index is needed.
+- **Which date counts:**
+  - **Leaf:** its own `created_at`.
+  - **Abstract:** the `created_at` of the leaf it summarises, its `abstract_of` target. An abstract is
+    written later in the background, and the hit already shows the leaf.
+  - **Fold or summary block:** its own `created_at`, which is the time it was folded or summarised, not the
+    time of the content inside it. This is intended: a fold made today is a fact of today. Document it in
+    the tool schema or docstring so the model is not surprised.
+- **Listing without a query:**
+  - It only lists kinds that are in the search index (`FTS_KINDS`: leaf, fold, summary, abstract). Loaded
+    copies are never listed.
+  - Abstracts are not listed on their own: they would duplicate their leaf.
+- **Unchanged from 1110:**
+  - `s=here` combines with the bounds (both filters apply).
+  - Blocks dropped on user request are still returned.
+- **Limits:** the 200-character limit applies to the query only; the fields do not count. The limit of 3 SRC
+  lines per call stays. Document the exact grammar in the parser docstring.
+- **No FTS5:** if SQLite has no FTS5, SRC is rejected as today, also with bounds only.
 
 ## Also update
 
-- `context_ops_tool.py` schema description: one extra clause for the time bounds (keep the
-  schema small; watch the length-limit test).
-- `engine.py` `SYSTEM_PROMPT_BLOCK`: only if needed to stay accurate; keep stable text otherwise.
-- `CONTRIBUTING.md`: document the syntax next to the SRC settings if SRC is described there.
+- The tool schema description in `context_ops_tool.py`: one short clause for `since=`/`until=` with an
+  example such as `SRC since=7d wezterm`. Keep the schema small and watch the length-limit test.
+- `SYSTEM_PROMPT_BLOCK` in `engine.py`: change it only if needed to stay accurate, and keep the text stable.
+- `CONTRIBUTING.md`: document the syntax next to the SRC settings.
 - `docs/paper/lynx_blocks.tex`: one sentence in the SRC paragraph. Do not rebuild the PDF.
 
 ## Tests
 
-- Parser: bounds in both orders, either bound alone, with/without `s=`/`s=here`, invalid date,
-  since > until, duplicate bound, qualifier-only SRC (allowed), empty SRC (rejected).
-- Search: range filters results (blocks before/inside/after range), range composes with AND/OR
-  fallback, `s=here` + range, qualifier-only lists newest-first, narrow range does not starve
-  the pool, ranking of in-range hits unchanged, `ops` row carries the bounds.
-- Full suite stays green:
+- **Parser:**
+  - bounds in both orders, either bound alone, with and without `s=`;
+  - absolute and relative values (`today`, `yesterday`, `2h`, `7d`, `1w`);
+  - an invalid date, `since` after `until`, a duplicate field, an unknown unit;
+  - `since` without `=` treated as a query word;
+  - SRC with bounds only (allowed), an empty SRC (rejected).
+- **Search:**
+  - the range filters results (blocks before, inside and after the range);
+  - the range combines with the AND/OR fallback, and `s=here` with the range;
+  - a listing with bounds only is newest first, without loaded copies or abstracts;
+  - a narrow range does not starve the pool (many matching blocks outside the range, few inside);
+  - the ranking of hits inside the range is unchanged;
+  - an abstract hit is filtered by its leaf's date;
+  - the `now:` and `range:` lines appear;
+  - the `ops` row carries the resolved bounds.
+- **Fixed clock and time zone** in all time tests.
+- **Full suite** stays green:
   `cd /home/mint/hermes_dev && HERMES_HOME=$(mktemp -d) LYNX_BLOCKS_DB=<tmp> LYNX_BLOCKS_CONFIG=<tmp> scripts/run_tests.sh /home/mint/lynx_agent/hermes_plugin/lynx_blocks/tests`
 
 ## Constraints
 
 - Plugin only. Do not commit; the reviewer does.
 - Never touch `~/.hermes` or `/home/mint/hermes_agent`. Do not start Hermes.
-- Leave untracked `docs/figures/` and `tickets/open/1090_*` alone.
-
-## Open questions for the implementer
-
-- Whether to also accept relative bounds (`since today`, `since 7d`) — default: no, ISO dates
-  only; add later if the model asks for it.
-- Whether the date filter should apply to abstract hits via their leaf's `created_at` — default:
-  yes, filter on the leaf row (one `blocks` row per block).
+- Leave the untracked `docs/figures/` and `tickets/open/1090_*` alone.
+- Fill in `tickets/open/1120_ticket_result.md`: changed files, exact grammar, example result lines, tests.
