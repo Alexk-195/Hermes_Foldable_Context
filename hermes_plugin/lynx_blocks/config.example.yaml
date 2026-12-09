@@ -1,3 +1,5 @@
+# @file_purpose Annotated example of the machine-wide lynx_blocks settings file
+# @keywords config example settings lynx_blocks machine-wide yaml
 # Copy to ~/.local/share/lynx_blocks/config.yaml; LYNX_BLOCKS_CONFIG can select another path.
 # The settings file is read with PyYAML only; without PyYAML the defaults plus environment are used (one error is logged).
 # Environment variables override these values. LYNX_BLOCKS_DB overrides only the database path.
