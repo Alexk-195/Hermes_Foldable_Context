@@ -36,11 +36,14 @@ SRC [s=here|all] [since=<when>] [until=<when>] [<query>]
 - **Query:** unchanged: plain words joined with AND, OR fallback, `"phrase"` and `prefix*` passed through.
   - An empty query with at least one time bound is allowed. It lists the newest blocks in the range,
     newest first (`ORDER BY id DESC`; block IDs grow with time), instead of ranking them by bm25.
+    Listing is capped by `search.max_hits` like a normal search, and hit lines carry the summary
+    only, with no match snippet (there is no query to snippet around).
   - A completely empty SRC stays rejected, as today.
 - **Result:** the hit line format is unchanged (it already shows the date).
-  - Every SRC result gets a first line `now: <YYYY-MM-DD HH:MM> (<time zone>)`. The model does not reliably
-    know the current date: the system prompt only holds the session start, and it is frozen in resumed
-    sessions.
+  - Every SRC result, with or without bounds, gets a first line `now: <YYYY-MM-DD HH:MM> (<time zone>)`.
+    The model does not reliably know the current date: the system prompt only holds the session start,
+    and it is frozen in resumed sessions. This changes the result text of existing SRC calls; tests that
+    assert the exact result text must be updated, not worked around.
   - If time bounds were given, the line also shows them resolved to absolute times, for example
     `range: 2026-12-02 10:15 .. now`.
 - **Ops log:** the `ops` row keeps the line as written in `raw` and the resolved bounds in `reason`, next to
