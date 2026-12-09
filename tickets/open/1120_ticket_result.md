@@ -114,3 +114,17 @@ Not done / notes:
 - The `now:` line is always present (no opt-out); existing tests that asserted the old
   first line were updated, not worked around.
 - Nothing committed; review is the reviewer's call.
+
+## Review fixes (reviewer)
+
+Review found four issues, all fixed in `ops_parser.py` and `tests/test_search.py`:
+- DST: the day end (`until=today|yesterday|<date>`) is now the next local midnight minus 1 ms
+  (`_day_end`), not start + 86399.999999; it is correct on 23h/25h days. New test
+  `test_until_day_end_on_dst_days` (Europe/Berlin; 2026-03-29, 2026-10-25, 2026-12-05).
+- Epsilon is `.999` as specified (was `.999999`).
+- 1110 regression: a query starting with a single-letter `x=` word (e.g. `SRC c=5`) is query
+  text again; only s/since/until are fields.
+- Test pins that fields after the query are query text (`SRC wezterm since=7d`).
+  The note in the tool description was skipped: it would exceed the 1700-char limit.
+
+Suite: 447 passed, 11 skipped (Hermes test venv, PYTHONPATH=/home/mint/hermes_dev).

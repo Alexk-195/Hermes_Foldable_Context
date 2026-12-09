@@ -2,7 +2,7 @@
 # @keywords test_search SRC blocks_fts index_pending unindexed_count run_search analyse forgotten authorised_by bm25 snippet identifier tier OR fallback invalid syntax max_hits summary_chars cross-session LOD since until today yesterday relative dates listing mode now range
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -281,6 +281,23 @@ def utc_clock(monkeypatch):
     time.tzset()
 
 
+@pytest.fixture
+def berlin_clock(monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    yield
+    time.tzset()
+
+
+def test_until_day_end_on_dst_days(berlin_clock):
+    for day, hours in (("2026-10-25", 25), ("2026-03-29", 23), ("2026-12-05", 24)):
+        op = parse_ops("SRC until=%s q" % day, now=NOW)[0]
+        y, m, d = map(int, day.split("-"))
+        start = datetime(y, m, d).timestamp()
+        assert op.until == pytest.approx(start + hours * 3600 - 0.001)
+        assert datetime.fromtimestamp(op.until + 0.001) == datetime(y, m, d) + timedelta(days=1)
+
+
 def src_at(store, query, now, session="S", **kw):
     kw.setdefault("now", now)
     res = apply_ops(store, session, parse_ops("SRC " + query, now=now), **kw)
@@ -305,7 +322,7 @@ def test_parse_time_bounds(utc_clock):
     op = parse_ops("SRC since=2026-12-01 until=2026-12-04 q", now=NOW)[0]
     assert isinstance(op, SrcOp) and op.query == "q"
     assert op.since == datetime(2026, 12, 1).timestamp()
-    assert op.until == datetime(2026, 12, 4).timestamp() + 86399.999999
+    assert op.until == datetime(2026, 12, 5).timestamp() - 0.001
     assert (op.since_raw, op.until_raw) == ("2026-12-01", "2026-12-04")
     reordered = parse_ops("SRC until=2026-12-04 s=here since=2026-12-01 q", now=NOW)[0]
     assert reordered.here and reordered.since is not None and reordered.until is not None
@@ -319,13 +336,17 @@ def test_parse_time_bounds(utc_clock):
     today = parse_ops("SRC since=TODAY q", now=NOW)[0]
     assert today.since == datetime(2026, 12, 5).timestamp()
     until_today = parse_ops("SRC until=today q", now=NOW)[0]
-    assert until_today.until == datetime(2026, 12, 5).timestamp() + 86399.999999
+    assert until_today.until == datetime(2026, 12, 6).timestamp() - 0.001
     yest = parse_ops("SRC since=Yesterday q", now=NOW)[0]
     assert yest.since == datetime(2026, 12, 4).timestamp()
     listing = parse_ops("SRC since=7d", now=NOW)[0]
     assert isinstance(listing, SrcOp) and listing.query == ""
     plain = parse_ops("SRC since 7d wezterm", now=NOW)[0]  # 'since' without '=' is the query
     assert plain.query == "since 7d wezterm" and plain.since is None
+    late = parse_ops("SRC wezterm since=7d", now=NOW)[0]  # fields after the query text are query text
+    assert late.query == "wezterm since=7d" and late.since is None
+    single = parse_ops("SRC c=5", now=NOW)[0]  # only s/since/until are fields (ticket 1110)
+    assert single.query == "c=5" and single.since is None and not single.here
     long_q = parse_ops("SRC since=7d " + "a" * 200, now=NOW)[0]
     assert isinstance(long_q, SrcOp) and len(long_q.query) == 200
     too_long = parse_ops("SRC since=7d " + "a" * 201, now=NOW)[0]

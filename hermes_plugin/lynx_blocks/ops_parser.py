@@ -242,10 +242,15 @@ def _day_start(ts):
     return datetime(dt.year, dt.month, dt.day)
 
 
+def _day_end(day):
+    """Last millisecond of the local calendar day: next local midnight minus 1 ms (correct on 23h/25h DST days)."""
+    return (day + timedelta(days=1)).timestamp() - 0.001
+
+
 def _resolve_when(value, bound, now):
     """Resolve a ``since=``/``until=`` value to local epoch seconds (ticket 1120); raises _Reject on bad input.
 
-    ``today``/``yesterday`` and absolute dates cover the whole local day (00:00 .. 23:59:59.999999) when used as
+    ``today``/``yesterday`` and absolute dates cover the whole local day (00:00 .. 23:59:59.999) when used as
     ``until=``; relative ``<n>h/d/w`` values are points in time ``n`` units back from ``now``."""
     v = value.lower()
     if v in ("today", "yesterday"):
@@ -253,7 +258,7 @@ def _resolve_when(value, bound, now):
         if v == "yesterday":
             day -= timedelta(days=1)
         start = day.timestamp()
-        return start if bound == "since" else start + 86399.999999
+        return start if bound == "since" else _day_end(day)
     m = _SRC_DATE.match(v)
     if m:
         try:
@@ -261,7 +266,7 @@ def _resolve_when(value, bound, now):
         except ValueError:
             raise _Reject("%s=%s is not a real date (use YYYY-MM-DD, today, yesterday or <n>h/d/w)" % (bound, value)) from None
         start = day.timestamp()
-        return start if bound == "since" else start + 86399.999999
+        return start if bound == "since" else _day_end(day)
     m = _SRC_REL.match(v)
     if m:
         return now - int(m.group(1)) * _SRC_REL_SECONDS[m.group(2)]
@@ -302,10 +307,8 @@ def _parse_line(line_no, raw, line, limits, now):
                     since, since_raw = ts, value
                 else:
                     until, until_raw = ts, value
-            elif len(name) == 1:
-                raise _Reject("unknown field %s= (SRC takes s=, since= and until=)" % name)
             else:
-                break  # a longer word with '=' is ordinary query text
+                break  # any other word with '=' starts the query text (ticket 1110 behaviour)
             if key in seen:
                 raise _Reject("duplicate field %s=" % key)
             seen.add(key)
