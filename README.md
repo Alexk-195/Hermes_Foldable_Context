@@ -1,4 +1,4 @@
-# Lynx Blocks: persistent context trees for Hermes agents
+# Context-Folding: persistent context trees for Hermes agents
 
 The agent is in charge of its own memory. No outside process silently rewrites its history: Lynx Blocks lets the model itself run long tasks — hours, thousands of messages, tool-loop after tool-loop — without uncontrolled automatic compaction firing from the outside. Compaction becomes a deliberate, stepwise act performed by the very mind that needs the knowledge: fold what is cold, keep what is hot, restore anything on demand. Every cut is precise (block by block, line by line), every cut is recorded, and nothing is ever lost — folded content stays one `LOD` away.
 
