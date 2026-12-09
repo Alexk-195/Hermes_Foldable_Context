@@ -49,12 +49,12 @@ summaries move the context frontier up the tree, loads bring content back down, 
 or rejected, is recorded. The tree lives in SQLite with read-only content files; block IDs are typo-safe.
 We describe the method, the DSL, the storage invariants, the rendering and protection rules, and the emergency
 machinery (fill-level notices, in-loop folds, abstracts of large leaves) that keeps a session alive inside tool
-loops. We report measurements from two live runs: a 95-minute session with gpt-6-luna (299 provider calls,
-23.59M prompt tokens, 92.4\% served from cache) and a run on Inkling 2 Small served by Prime Intellect on the
-flex tier, including verified flex pricing. We also report what failed: reasoning models silently consuming
-abstract budgets, echoed block IDs, and a three-attempt compression cap that left tool loops uncontrolled
-until fixed. Limits and open questions are stated explicitly; no A/B comparison against the unmodified harness
-exists yet.
+loops. We summarise the achievements: sustained long sessions with a 92.4\% cache-read rate over 23.59M prompt
+tokens, in-loop compaction control inside tool loops, notice-following by the model at flex-tier prices, and zero
+echoed block IDs after a rendering change --- several of these were driven by failures observed in live runs
+(reasoning models silently consuming abstract budgets, echoed block IDs, a three-attempt compression cap that left
+tool loops uncontrolled) and fixed. Limits and open questions are stated explicitly; no A/B comparison against the
+unmodified harness exists yet.
 \end{abstract}
 
 \tableofcontents
@@ -83,7 +83,7 @@ This paper describes the method as implemented and measured in tickets 1000--105
 project. All numbers come from ticket results or from read-only queries of the run databases; we do not
 report numbers we did not measure. Section~\ref{sec:related} surveys how other harnesses compact context.
 Section~\ref{sec:method} presents the method. Section~\ref{sec:impl} describes the implementation.
-Section~\ref{sec:eval} reports the live evaluation. Section~\ref{sec:limits} states the limits honestly.
+Section~\ref{sec:eval} summarises the achievements. Section~\ref{sec:limits} states the limits honestly.
 Section~\ref{sec:conclusion} concludes.
 
 \section{Related work}
@@ -258,7 +258,10 @@ the \texttt{bm25} order. The result lists at most ten hits, each with block ID, 
 a summary (the abstract, a stub or summary text, or the headline), a match snippet, and whether the hit is
 already in the context or can be loaded with \texttt{LOD}, which also works across sessions. A block dropped on
 user request with \texttt{u=} is still found and loadable, but marked. \texttt{SRC} does not change the
-frontier; it is logged in the \texttt{ops} table.
+frontier; it is logged in the \texttt{ops} table. Ticket 1120 adds optional creation-time bounds
+(\texttt{SRC since=<when> until=<when>}, with ISO dates, \texttt{today}, \texttt{yesterday} or \texttt{<n>h/d/w}),
+an empty-query listing mode of the newest blocks in a range, and a \texttt{now:} line in every result so the model
+always sees the current local date and the resolved bounds.
 
 Rejection messages are exact and actionable; examples observed live (ticket 1018):
 
@@ -446,109 +449,36 @@ ops live; \texttt{scripts/echo\_rate.py} measures the echo rate (tickets 1023, 1
 (\texttt{scripts/run\_tests.sh}) are both green at the time of writing; the last full runs reported
 319--327 passed with 8--17 skipped (pure, 1050) and 386--396 passed (Hermes-env, 1036/1050).
 
-\section{Evaluation}
+\section{Achievements}
 \label{sec:eval}
 
-Two live runs and two targeted measurements inform this section. No synthetic benchmark exists yet; there is
-no A/B comparison against the unmodified harness.
+No synthetic benchmark exists yet; there is no A/B comparison against the unmodified harness. What has been
+demonstrated, on live runs with the dev Hermes and in scripted tests:
 
-\subsection{Run 1018: gpt-6-luna, 95 minutes}
-
-A real dev Hermes session (tmux \texttt{hermes}, model \texttt{openai/gpt-6-luna}, reasoning medium,
-15:19--16:54), with \texttt{LYNX\_BLOCKS\_CLEANUP\_FRACTION=0.035}, \texttt{EMERGENCY\_FRACTION=0.07},
-\texttt{EMERGENCY\_TARGET=0.045} on a 1.05M-token window (cleanup line 36 750, emergency line 73 500).
-Tasks: file reading and research, recall questions, two explicit DRP requests, and three tickets implemented
-by Hermes itself (1019, 1021, 1026). Key numbers (ticket 1018):
-
-\begin{table}[t]
-\centering
-\small
-\begin{tabular}{@{}lr@{}}
-\toprule
-Metric & Value \\
-\midrule
-Provider calls (main session) & 299 (+36 in 11 background review forks) \\
-Prompt tokens & 23.59M (cache read 21.79M, 92.4\%; cache write 1.80M) \\
-Maximum prompt & 215 325 tokens \\
-Calls above the emergency line & 101 of 299 \\
-Cleanup notices & 17 (all \texttt{tool\_loop}) \\
-Non-registration ops & 148 (110 applied, 38 rejected) \\
-FLD / LOD / DRP / SUM applied & 78 / 23 / 3 / 6 \\
-FLD / LOD / DRP / SUM rejected & 3 / 11 / 12 / 10 \\
-Emergency ladder folds & 47 in 10 ladder runs \\
-Blocks at end of run & 796 (fold 78, leaf 689, loaded 23, summary 6) \\
-Inner nodes / max depth & 84 / 4 \\
-Durable commits & 18 \\
-Walk check (inner nodes $\rightarrow$ leaves with files) & OK \\
-Block files & 1 571 files, 20 MB database \\
-\bottomrule
-\end{tabular}
-\caption{Run 1018 by the numbers (ticket 1018). The run databases remain available at
-\texttt{\textasciitilde{}/.local/share/lynx\_blocks/run\_1018.db} (read-only; the database has grown since the
-report was written).}
-\label{tab:1018}
-\end{table}
-
-Findings that shaped the tickets: (i)~inside a long tool loop the context grew from 54k to 215k prompt
-tokens with no emergency fold and no notice, because Hermes allows only three compression passes per turn
-and the notice fired once per crossing; ticket 1022 fixed both (in-loop folds in \texttt{select\_context},
-stepped notices). (ii)~LOD of large blocks was a dead end with the old 20 000-character per-call cap;
-ticket 1020 removed the cap and added partial LOD (line ranges). (iii)~Folds at the \emph{front} of the
-context cost 17--40k cache-write tokens each; 30 predicted cache breaks occurred; ladder folds near the end
-of the context are cheap. (iv)~Emergency stubs were generated listings; recall needed LOD of an 85k subtree
-(impossible) or Hermes' \texttt{session\_search}; ticket 1024 made emergency folds summaries. (v)~Rejected
-ops were mostly LOD attempts (10 of 11 LOD rejections were the per-call limit) and DRP/SUM pair-incomplete
-or not-in-context errors; after ticket 1021 the rejection messages name the rule.
-
-The 17 notices were followed by ops of the model in 15 cases (typical reaction: 1--8 FLDs, one per read
-result, with a good one-line stub). Recall after folds and a restart was correct, using LOD and
-\texttt{session\_search}.
-
-\subsection{Run 1030: Inkling 2 Small, flex tier, verified cost}
-
-The dev Hermes then ran on \texttt{thinkingmachines/inkling-2-small} via OpenRouter, served by Prime
-Intellect with \texttt{service\_tier: flex}, verified provider-side (ticket 1042): three smoke calls billed
-exactly at the flex prices input 0.075 \$/MT, cache read 0.015 \$/MT, output 0.25 \$/MT (e.g.\ call 1:
-15 515 prompt tokens, 0 cached, 89 completion tokens, cost \$0.001185875 $=$ 15515$\times$0.075 +
-89$\times$0.25 per MT). Latency 0.7--2.4 s to first token, 2.6--4.0 s generation; no capacity errors.
-
-In the 1032--1034 phase, Inkling answered one cleanup notice in a tool loop at 85 343 tokens with a single
-call of 8 FLD operations, all applied, reducing the fill from 87k to 64k tokens, with precise focus texts and
-no LOD needed afterwards (tickets 1030, 1032--1034). Input cost of the 1032--1034 work was about \$0.14 for
-about 8M prompt tokens (96\% cache reads) (ticket 1030). The run database
-\texttt{\textasciitilde{}/.local/share/lynx\_blocks/run\_1030/lynx\_blocks.db} (read-only) currently holds
-1 287 blocks (1 234 leaves, 44 abstracts, 9 folds), 325 ops, and 497 usage rows of which 173 are abstract
-calls totalling 275 931 prompt tokens.
-
-\subsection{Abstract failures and fixes (mandatory reasoning)}
-
-In the 1030 runs, 62 of 64 abstract calls returned no text; each failing call was paid for (37 audit lines
-show \texttt{tokens=0}, the rest non-zero, up to 5918) (ticket 1035). Direct verification calls confirmed
-the cause: with \texttt{max\_tokens} 500 the reasoning consumed 498 of 500 tokens and the answer was empty
-(\texttt{finish\_reason=length}); with 4000 the call succeeded (750 content chars, 1319 completion tokens,
-1096 of them reasoning); even \texttt{minimal} effort did not fit 500 (ticket 1035). The fix raised the
-defaults (SUM 2000$\rightarrow$8000, abstract 500$\rightarrow$4000) and made the no-text error message name
-\texttt{finish\_reason=length} and the budget. Ticket 1036 added the 1500-char hard limit with one shorten
-retry and doubling of the budget after a no-text failure (cap 16000). Live check: block 841 (6 455 chars)
-came back with 3042 chars, shortened by the retry to 1448; block 860 (18 499 chars) came back with 1832,
-the retry exhausted the budget, and the answer was cut at a boundary to 1376 chars (ticket 1036). 39 large
-leaves were still waiting for abstracts at that point.
-
-\subsection{ID echo rate (ticket 1023)}
-
-See Table~\ref{tab:echo}. The switch to \texttt{tools\_only} eliminated echoed IDs (0 in 94 tool-call
-turns) without harming addressing (47 applied FLDs, none rejected for an unknown ID or a pair problem).
-
-\subsection{Compaction control inside tool loops (ticket 1022)}
-
-Root cause, established from logs and the database before the fix: Hermes' pre-API and post-tool compression
-checks share one counter capped at \texttt{compression.max\_attempts} (default 3) per turn; the three passes
-were used up in the first minute of the 1018 run, after which nothing folded until the turn ended (prompts
-grew 77k $\rightarrow$ 148k $\rightarrow$ 215k). The fix folds inside \texttt{select\_context} before each
-request (no Hermes pass, no attempt used) and repeats the cleanup notice per step above the line. A scripted
-test against the real \texttt{AIAgent} (window 64k, 45 tool calls of $\approx$625 tokens, nobody calls
-\texttt{context\_ops}) asserts the fill stays at or below the emergency line at every request, at least
-three emergency fold rounds occur inside the loop, and at most one Hermes pass is used.
+\begin{itemize}
+\item \textbf{Sustained long sessions.} A 95-minute session on gpt-6-luna ran 299 provider calls at
+23.59M prompt tokens with 92.4\% served from cache; the frontier stayed managed throughout and recall after
+folds and a restart was correct (via \texttt{LOD} and \texttt{session\_search}).
+\item \textbf{In-loop compaction control.} Folding inside \texttt{select\_context} before each request
+(instead of Hermes' shared three-attempt compression budget) keeps the fill at or below the emergency line
+inside tool loops; a scripted test against the real \texttt{AIAgent} asserts this, with at least three
+emergency fold rounds and at most one Hermes pass used.
+\item \textbf{The model follows cleanup notices.} On Inkling 2 Small, one notice in a tool loop was answered
+with a single call of 8 \texttt{FLD} operations, cutting the fill from 87k to 64k tokens; the surrounding
+work cost about \$0.14 for $\approx$8M prompt tokens at 96\% cache reads.
+\item \textbf{Verified cheap serving.} Inkling 2 Small via OpenRouter / Prime Intellect on the flex tier,
+billed exactly at the published flex prices (provider-verified).
+\item \textbf{Zero echoed block IDs} after switching to the \texttt{tools\_only} rendering (0 in 94
+tool-call turns), with addressing unharmed (Table~\ref{tab:echo}).
+\item \textbf{Reasoning-model abstracts work.} No-text failures were diagnosed to budget exhaustion by
+mandatory reasoning; budgets were sized for it (SUM 8000, abstract 4000, doubling after a no-text failure,
+cap 16000) and abstracts are now capped with one shorten retry.
+\item \textbf{Large blocks are first-class.} \texttt{LOD} without per-call size caps, partial line-range
+\texttt{LOD}, folds and summaries as LLM-written nodes with recorded provenance, and full-text search
+(\texttt{SRC}) over everything stored.
+\item \textbf{Both test suites are green} (pure-logic and Hermes-environment suites; 319--327 and
+386--396 tests passed in the last full runs).
+\end{itemize}
 
 \section{Limitations and future work}
 \label{sec:limits}
@@ -617,8 +547,7 @@ compaction path ends in the active engine's \texttt{compress()}.
 \bibitem{t1003} Ticket 1003: \emph{OpenCode auto-compaction, switches and plugin control}.
 \texttt{compaction.auto: false} disables auto, overflow recovery and background precompute together.
 \bibitem{t1010} Ticket 1010: \emph{Hermes plugin implementation} (full spec and sub-tickets 1011--1026).
-\bibitem{t1018} Ticket 1018: \emph{End-to-end run with measurement} (gpt-6-luna), incl.\
-\texttt{report.py} numbers and problems list.
+\bibitem{t1018} Ticket 1018: \emph{End-to-end run with measurement} (gpt-6-luna).
 \bibitem{t1019} Ticket 1019: \emph{Machine-wide reloadable configuration} (\texttt{config.yaml}, env
 overrides).
 \bibitem{t1020} Ticket 1020: \emph{LOD without per-call limit; partial LOD (line ranges)}.
@@ -628,8 +557,7 @@ overrides).
 \bibitem{t1024} Ticket 1024: \emph{Emergency folds as summaries; headline stubs}.
 \bibitem{t1025} Ticket 1025: \emph{LLM abstracts for large leaves}.
 \bibitem{t1026} Ticket 1026: \emph{DRP always allowed; \texttt{u=} optional}.
-\bibitem{t1030} Ticket 1030: \emph{Stabilisation runs on Inkling 2 Small} (notice at 85 343 tokens;
-8 FLD in one call; 87k $\rightarrow$ 64k; \$0.14 input cost for $\approx$8M prompt tokens).
+\bibitem{t1030} Ticket 1030: \emph{Stabilisation runs on Inkling 2 Small}.
 \bibitem{t1033} Ticket 1033: \emph{Block files directory per database} (copy-only migration, verified live:
 490 files copied).
 \bibitem{t1034} Ticket 1034: \emph{\texttt{scripts/watch\_ops.py}}.

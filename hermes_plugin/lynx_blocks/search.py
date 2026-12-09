@@ -22,6 +22,7 @@ found; its hit is marked ``(dropped on user request; LOD B-x to load)``; ``LOD``
 import re
 import sqlite3
 import time
+from datetime import datetime
 
 try:
     from . import block_id, headlines
@@ -81,6 +82,49 @@ def _target(store, bid):
     return leaf[0] if leaf else bid
 
 
+_WHEN = "CASE WHEN b.kind = 'abstract' THEN COALESCE(leaf.created_at, b.created_at) ELSE b.created_at END"
+# ^ creation time to filter on: an abstract hit stands for its leaf, so the leaf's time bounds it (ticket 1120);
+#   a fold is bounded by its own fold time (documented in the ticket).
+
+
+def _local(ts):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+
+
+def _range_str(op):
+    """The resolved bounds as ``<since> .. <until>`` (open ends shown as ``start``/``now``)."""
+    return "%s .. %s" % (_local(op.since) if op.since is not None else "start",
+                         _local(op.until) if op.until is not None else "now")
+
+
+def _now_line(op, now):
+    tz = datetime.fromtimestamp(now).astimezone().strftime("%Z") or "local"
+    line = "now: %s (%s)" % (_local(now), tz)
+    if op.since is not None or op.until is not None:
+        line += "  range: %s" % _range_str(op)
+    return line
+
+
+def _render_hit(store, conn, session, target, inside, summary_chars, snippet):
+    """One ``B-x kind/state size where summary [| match: snippet] [mark]`` line (ticket 1120: shared by search and listing)."""
+    info = store.info(target)
+    row = conn.execute("SELECT session, created_at FROM blocks WHERE id = ?", (target,)).fetchone()
+    kind = info["kind"]
+    name = block_id.encode(target)
+    where = "%s %s" % ("here" if row["session"] == session else "other",
+                       time.strftime("%Y-%m-%d", time.localtime(row["created_at"])))
+    line = "%s  %s/%s  %s  %s  %s" % (name, kind, info["state"], _size(info["size"]), where,
+                                      summary_of(store, target, kind, summary_chars))
+    if snippet:
+        line += "  | match: " + snippet
+    if store.authorised_by(target):
+        line += "  (dropped on user request; LOD %s to load)" % name
+    else:
+        line += "  (in context)" if target in inside else "  (LOD %s to load)" % name
+    return line
+
+
+
 def summary_of(store, bid, kind, limit):
     """Summary of a block: its abstract; for a fold/summary its own text; else its headline. At most ``limit`` characters."""
     if kind == "leaf":
@@ -114,19 +158,78 @@ class _Snippets:
         self.conn.close()
 
 
-def run_search(store, session, op, frontier, *, max_hits, summary_chars, pending=0):
+def run_search(store, session, op, frontier, *, max_hits, summary_chars, pending=0, now=None):
     """Execute one SRC op; returns ``(text, reason)`` or raises :class:`SearchError`. ``frontier``: block numbers in the
-    context of ``session``; ``pending``: blocks that are not in the index yet (the backfill ran out of time)."""
+    context of ``session``; ``pending``: blocks that are not in the index yet (the backfill ran out of time). The first
+    line of the text is always ``now: <YYYY-MM-DD HH:MM> (<tz>)``; with time bounds it also shows the resolved ``range:``
+    (ticket 1120). ``now`` anchors the display only, bounds were resolved by the parser."""
     if not store.fts:
         raise SearchError("search is not available: this SQLite has no FTS5")
-    queries, words, phrase = analyse(op.query)
+    now = time.time() if now is None else float(now)
     conn = store.conn
-    sql = ("SELECT %s.rowid, bm25(%s) FROM %s JOIN blocks b ON b.id = %s.rowid WHERE %s MATCH ?%s ORDER BY 2 LIMIT %d"
-           % (FTS_TABLE, FTS_TABLE, FTS_TABLE, FTS_TABLE, FTS_TABLE, " AND b.session = ?" if op.here else "", POOL))
+    scope = "this session" if op.here else "all sessions"
+    inside = set(frontier)
+    has_bounds = op.since is not None or op.until is not None
+    prefix = [_now_line(op, now)]
+
+    def finish(lines, shown, used_label):
+        if pending:
+            lines.append("Note: %d older blocks are not indexed yet (the index is being built); repeat the search later "
+                         "for complete results." % pending)
+        reason = "%d hit%s" % (shown, "" if shown == 1 else "s")
+        if used_label == "OR":
+            reason += " (OR)"
+        if has_bounds:
+            reason += " range: %s" % _range_str(op)
+        return "\n".join(prefix + lines), reason
+
+    # ------------------------------------------------ listing mode (bounds, no query; ticket 1120)
+    if not op.query.strip():
+        sql = "SELECT id FROM blocks WHERE kind IN ('leaf', 'fold', 'summary')"
+        params = []
+        if op.since is not None:
+            sql += " AND created_at >= ?"
+            params.append(op.since)
+        if op.until is not None:
+            sql += " AND created_at <= ?"
+            params.append(op.until)
+        if op.here:
+            sql += " AND session = ?"
+            params.append(session)
+        sql += " ORDER BY id DESC LIMIT %d" % max_hits
+        targets = [r[0] for r in conn.execute(sql, params).fetchall()]
+        head = "SRC (newest first, %s): " % scope
+        lines = []
+        if not targets:
+            lines.append(head + "no hits")
+        else:
+            lines.append(head + "%d hit%s" % (len(targets), "" if len(targets) == 1 else "s"))
+            lines.extend(_render_hit(store, conn, session, t, inside, summary_chars, None) for t in targets)
+            lines.append("Load a hit with `LOD B-x` (`B-x:<from>-<to>` for lines); hits marked (in context) are already there.")
+        return finish(lines, len(targets), None)
+
+    # ------------------------------------------------ full-text search
+    queries, words, phrase = analyse(op.query)
+    sql = ("SELECT %s.rowid, bm25(%s) FROM %s JOIN blocks b ON b.id = %s.rowid"
+           " LEFT JOIN edges e ON e.from_block = b.id AND e.kind = 'abstract_of'"
+           " LEFT JOIN blocks leaf ON leaf.id = e.to_block"
+           " WHERE %s MATCH ?"
+           % (FTS_TABLE, FTS_TABLE, FTS_TABLE, FTS_TABLE, FTS_TABLE))
+    params = []
+    if op.since is not None:
+        sql += " AND %s >= ?" % _WHEN
+        params.append(op.since)
+    if op.until is not None:
+        sql += " AND %s <= ?" % _WHEN
+        params.append(op.until)
+    if op.here:
+        sql += " AND b.session = ?"
+        params.append(session)
+    sql += " ORDER BY 2 LIMIT %d" % POOL
     rows, used = [], None
     for label, query in queries:
         try:
-            rows = conn.execute(sql, (query, session) if op.here else (query,)).fetchall()
+            rows = conn.execute(sql, [query] + params).fetchall()
         except sqlite3.OperationalError as exc:
             if label == "syntax":
                 raise SearchError("invalid search syntax (%s); use plain words, \"exact phrase\" or prefix*" % exc) from None
@@ -149,7 +252,6 @@ def run_search(store, session, op, frontier, *, max_hits, summary_chars, pending
             best[target] = (tier, score, bid)
     ranked = sorted(best.items(), key=lambda kv: kv[1][:2])
     shown = ranked[:max_hits]
-    scope = "this session" if op.here else "all sessions"
     head = "SRC %s (%s): " % ('"%s"' % _flat(op.query), scope)
     lines = []
     if not shown:
@@ -162,31 +264,12 @@ def run_search(store, session, op, frontier, *, max_hits, summary_chars, pending
         lines.append(head + (("%d hit%s" % (len(shown), "" if len(shown) == 1 else "s")) if len(ranked) <= max_hits
                              else more) + how)
     snippets = _Snippets()
-    inside = set(frontier)
     try:
         for target, (_, _, matched) in shown:
-            info = store.info(target)
-            row = conn.execute("SELECT session, created_at FROM blocks WHERE id = ?", (target,)).fetchone()
-            kind = info["kind"]
-            name = block_id.encode(target)
-            where = "%s %s" % ("here" if row["session"] == session else "other",
-                               time.strftime("%Y-%m-%d", time.localtime(row["created_at"])))
-            line = "%s  %s/%s  %s  %s  %s" % (name, kind, info["state"], _size(info["size"]), where,
-                                              summary_of(store, target, kind, summary_chars))
             snippet = snippets.get(store.content(matched), used[1]) if used else ""
-            if snippet:
-                line += "  | match: " + snippet
-            if store.authorised_by(target):
-                line += "  (dropped on user request; LOD %s to load)" % name
-            else:
-                line += "  (in context)" if target in inside else "  (LOD %s to load)" % name
-            lines.append(line)
+            lines.append(_render_hit(store, conn, session, target, inside, summary_chars, snippet))
     finally:
         snippets.close()
     if shown:
         lines.append("Load a hit with `LOD B-x` (`B-x:<from>-<to>` for lines); hits marked (in context) are already there.")
-    if pending:
-        lines.append("Note: %d older blocks are not indexed yet (the index is being built); repeat the search later "
-                     "for complete results." % pending)
-    reason = "%d hit%s%s" % (len(shown), "" if len(shown) == 1 else "s", " (OR)" if used and used[0] == "OR" else "")
-    return "\n".join(lines), reason
+    return finish(lines, len(shown), used[0] if used else None)

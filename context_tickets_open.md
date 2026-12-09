@@ -3,4 +3,6 @@
 
 file:./tickets/open/1090_ticket.md:# Ticket 1090: Figures of the lynx_blocks method as SVG
 file:./tickets/open/1090_ticket_result.md:# Ticket 1090 Result
+file:./tickets/open/1120_ticket.md:# Ticket 1120: SRC: keyword search with an optional time range
+file:./tickets/open/1120_ticket_result.md:# Ticket 1120 Result
 

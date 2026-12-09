@@ -1,5 +1,5 @@
 # @file_purpose Parser and syntax validation of the context_ops DSL string: FLD LOD DRP SUM lines to parsed ops or line errors
-# @keywords ops_parser parse_ops format_errors OpsLimits FoldOp LoadOp DropOp SumOp LineError context_ops DSL FOLD LOAD DROP SUMMARIZE alias c= r= u= stub focus max_ops
+# @keywords ops_parser parse_ops format_errors OpsLimits FoldOp LoadOp DropOp SumOp LineError context_ops DSL FOLD LOAD DROP SUMMARIZE SRC since= until= alias c= r= u= stub focus max_ops
 """Parser for the ``context_ops`` tool argument (ticket 1013, grammar from ticket 1010 "Operations").
 
 Pure Python, no Hermes imports and no database access: whether a block exists, is protected, how large it is
@@ -13,7 +13,12 @@ an :class:`block_id.IdRange`, resolved against the context by ticket 1014)::
                                       optional r= (alias replace=) drops the old copies in the same op (ticket 1020)
     DRP <ids> [u=<id>]                drop any unprotected block; optional u identifies the real user who requested it
     SUM [c=<ids>] r=<ids> [<focus>]   summarize; r required, c optional, focus optional free text
-    SRC [s=here] <query>              full-text search over the stored blocks (ticket 1110); s=here = this session only
+    SRC [s=here|all] [since=<when>] [until=<when>] [<query>]
+                                      full-text search over the stored blocks (ticket 1110); s=here = this session only;
+                                      since/until bound the block creation time (ticket 1120). <when> is an absolute date
+                                      YYYY-MM-DD, `today`, `yesterday`, or <n>h/<n>d/<n>w (back from now). Fields come
+                                      first, in any order, each at most once; a word without '=' is the query; an empty
+                                      query with at least one time bound lists the newest blocks in the range
 
 Long names ``FOLD LOAD DROP SUMMARIZE`` are case-insensitive aliases of the codes (codes are case-insensitive
 too); the parsed op always carries the canonical code. See ``parse_ops`` for every syntax decision.
@@ -24,7 +29,9 @@ within ``target_text`` (500 characters, the length the model is asked for) and i
 limit rejects only that line.
 """
 import re
+import time
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import List, Optional, Union
 
 try:
@@ -36,7 +43,7 @@ except ImportError:  # loaded as a top-level module (tests, loading by file path
 
 CODES = ("FLD", "LOD", "DRP", "SUM", "SRC")
 ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SUMMARIZE": "SUM", "SEARCH": "SRC"}
-SRC_MAX_QUERY = 200  # characters of a SRC query (ticket 1110)
+SRC_MAX_QUERY = 200  # characters of a SRC query (ticket 1110); the since=/until= fields do not count (ticket 1120)
 SRC_MAX_LINES = 3  # SRC lines accepted per call
 _FIELD_NAMES = {"c": "c", "context": "c", "r": "r", "replace": "r", "u": "u", "user": "u"}
 _FIELD_RE = re.compile(r"([A-Za-z]+)\s*=\s*")
@@ -46,9 +53,12 @@ _USAGE = {
     "LOD": "LOD <ids> [replace=<ids>]",
     "DRP": "DRP <ids> [u=<id>]",
     "SUM": "SUM [c=<ids>] r=<ids> [focus]",
-    "SRC": "SRC [s=here] <query>",
+    "SRC": "SRC [s=here|all] [since=<when>] [until=<when>] <query>",
 }
-_SRC_SCOPE = re.compile(r"[sS](?:ession|cope)?\s*=\s*(\S*)\s*")
+_SRC_FIELD = re.compile(r"([A-Za-z]+)\s*=\s*(\S*)\s*")  # SRC fields: s=, since=, until= (ticket 1120)
+_SRC_DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})$")
+_SRC_REL = re.compile(r"(\d+)([hdw])$")
+_SRC_REL_SECONDS = {"h": 3600, "d": 86400, "w": 604800}
 
 
 @dataclass(frozen=True)
@@ -123,12 +133,19 @@ class LineError:
 
 @dataclass
 class SrcOp:
-    """``SRC [s=here] <query>`` (ticket 1110): full-text search over the stored blocks; ``here`` limits it to this session."""
+    """``SRC [s=here|all] [since=<when>] [until=<when>] [<query>]`` (tickets 1110, 1120): full-text search over the stored
+    blocks; ``here`` limits it to this session. ``since``/``until`` are the creation-time bounds, resolved to local epoch
+    seconds (day bounds cover the whole local day); ``since_raw``/``until_raw`` are the values as written. ``query`` may be
+    empty when at least one bound is given (the listing mode, handled by :func:`search.run_search`)."""
 
     line_no: int
     raw: str
-    query: str
+    query: str = ""
     here: bool = False
+    since: Optional[float] = None
+    until: Optional[float] = None
+    since_raw: Optional[str] = None
+    until_raw: Optional[str] = None
     code: str = field(default="SRC", init=False)
 
 
@@ -220,7 +237,38 @@ def _fields_of(allowed):
     return ", ".join(k + "=" for k in sorted(allowed)) or "no fields"
 
 
-def _parse_line(line_no, raw, line, limits):
+def _day_start(ts):
+    dt = datetime.fromtimestamp(ts)
+    return datetime(dt.year, dt.month, dt.day)
+
+
+def _resolve_when(value, bound, now):
+    """Resolve a ``since=``/``until=`` value to local epoch seconds (ticket 1120); raises _Reject on bad input.
+
+    ``today``/``yesterday`` and absolute dates cover the whole local day (00:00 .. 23:59:59.999999) when used as
+    ``until=``; relative ``<n>h/d/w`` values are points in time ``n`` units back from ``now``."""
+    v = value.lower()
+    if v in ("today", "yesterday"):
+        day = _day_start(now)
+        if v == "yesterday":
+            day -= timedelta(days=1)
+        start = day.timestamp()
+        return start if bound == "since" else start + 86399.999999
+    m = _SRC_DATE.match(v)
+    if m:
+        try:
+            day = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            raise _Reject("%s=%s is not a real date (use YYYY-MM-DD, today, yesterday or <n>h/d/w)" % (bound, value)) from None
+        start = day.timestamp()
+        return start if bound == "since" else start + 86399.999999
+    m = _SRC_REL.match(v)
+    if m:
+        return now - int(m.group(1)) * _SRC_REL_SECONDS[m.group(2)]
+    raise _Reject("%s=%r is not a date (use YYYY-MM-DD, today, yesterday or <n>h/d/w)" % (bound, value))
+
+
+def _parse_line(line_no, raw, line, limits, now):
     """Parse one stripped non-empty line into an op; raises _Reject."""
     parts = line.split(None, 1)
     word = parts[0].upper()
@@ -231,18 +279,45 @@ def _parse_line(line_no, raw, line, limits):
     usage = _USAGE[op]
 
     if op == "SRC":
-        here = False
-        m = _SRC_SCOPE.match(rest)
-        if m:
-            value = m.group(1).lower()
-            if value not in ("here", "all"):
-                raise _Reject("s= takes here or all (usage: %s)" % usage)
-            here, rest = value == "here", rest[m.end():]
-        if not rest:
-            raise _Reject("SRC needs a query (usage: %s)" % usage)
+        here, since, until, since_raw, until_raw = False, None, None, None, None
+        seen = set()
+        while True:  # fields first, in any order: s=, since=, until= (ticket 1120)
+            m = _SRC_FIELD.match(rest)
+            if not m:
+                break
+            name = m.group(1).lower()
+            value = m.group(2)
+            if name in ("s", "session", "scope"):
+                key = "s"
+                v = value.lower()
+                if v not in ("here", "all"):
+                    raise _Reject("s= takes here or all (usage: %s)" % usage)
+                here = v == "here"
+            elif name in ("since", "until"):
+                key = name
+                if not value:
+                    raise _Reject("%s= needs a value (YYYY-MM-DD, today, yesterday or <n>h/d/w)" % name)
+                ts = _resolve_when(value, key, now)
+                if key == "since":
+                    since, since_raw = ts, value
+                else:
+                    until, until_raw = ts, value
+            elif len(name) == 1:
+                raise _Reject("unknown field %s= (SRC takes s=, since= and until=)" % name)
+            else:
+                break  # a longer word with '=' is ordinary query text
+            if key in seen:
+                raise _Reject("duplicate field %s=" % key)
+            seen.add(key)
+            rest = rest[m.end():].lstrip()
+        if since is not None and until is not None and since > until:
+            raise _Reject("since is after until (%s .. %s)" % (since_raw, until_raw))
+        if not rest and since is None and until is None:
+            raise _Reject("SRC needs a query or a time bound (usage: %s)" % usage)
         if len(rest) > SRC_MAX_QUERY:
             raise _Reject("SRC query has %d characters, limit %d; use fewer, more specific words" % (len(rest), SRC_MAX_QUERY))
-        return SrcOp(line_no, raw, query=rest, here=here)
+        return SrcOp(line_no, raw, query=rest, here=here, since=since, until=until,
+                     since_raw=since_raw, until_raw=until_raw)
 
     if op == "SUM":
         fields, rest = _take_fields(rest, op, {"c", "r"}, limits)
@@ -295,7 +370,7 @@ def _clip(text, n):
     return text if len(text) <= n else text[:n] + "..."
 
 
-def parse_ops(text, limits=DEFAULT_LIMITS):
+def parse_ops(text, limits=DEFAULT_LIMITS, now=None):
     """Parse a ``context_ops`` string into one result per non-empty line, in order; never raises.
 
     Each result is a :class:`FoldOp`, :class:`LoadOp`, :class:`DropOp`, :class:`SumOp` or a
@@ -317,13 +392,20 @@ def parse_ops(text, limits=DEFAULT_LIMITS):
       fields come directly after the code (SUM) or after the IDs (DRP) and are not recognised later in text;
     * ``c=`` and ``r=`` of one SUM must not name the same single ID (overlap through ranges is checked by 1014);
     * text longer than ``limits.max_text`` and ID lists above ``limits.max_ids`` are rejected, not cut;
-    * ``SRC [s=here] <query>`` (ticket 1110): the rest of the line is the query (at most 200 characters), ``s=here`` limits the
-      search to this session (``s=all``, the default, searches the whole database); at most 3 SRC lines per call;
+    * ``SRC [s=here|all] [since=<when>] [until=<when>] [<query>]`` (tickets 1110, 1120): the fields come first, in any order;
+      ``s=here`` limits the search to this session (``s=all``, the default, searches the whole database); ``since=``/``until=``
+      bound the block creation time (absolute YYYY-MM-DD, ``today``, ``yesterday`` or ``<n>h/d/w`` back from now; day bounds cover
+      the whole local day, relative values are points in time). The rest of the line is the query (at most 200 characters; the
+      fields do not count). A word without '=' is the query, never a field; an unknown multi-letter word with '=' is query text
+      too, an unknown single-letter field is an error. An empty query is allowed with at least one bound (the listing mode);
+      a completely empty SRC is rejected. At most 3 SRC lines per call;
     * only the first ``limits.max_ops`` non-empty lines are parsed, one error stands for the rest.
     """
     if not isinstance(text, str):
         return [LineError(0, "", "line 0: context_ops must be a string with one op per line")]
     limits = limits if isinstance(limits, OpsLimits) else DEFAULT_LIMITS
+    # Ticket 1120: ``now`` anchors relative SRC bounds (injected in tests); the real clock by default.
+    now = time.time() if now is None else float(now)
     results = []  # type: List[Result]
     count = src_count = 0
     for line_no, raw in enumerate(text.splitlines(), 1):
@@ -337,7 +419,7 @@ def parse_ops(text, limits=DEFAULT_LIMITS):
                                      % (line_no, limits.max_ops)))
             break
         try:
-            parsed = _parse_line(line_no, raw, line, limits)
+            parsed = _parse_line(line_no, raw, line, limits, now)
             if isinstance(parsed, SrcOp):
                 src_count += 1
                 if src_count > SRC_MAX_LINES:

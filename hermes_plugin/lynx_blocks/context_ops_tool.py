@@ -58,7 +58,7 @@ def tool_description(style="prefix"):
         "To keep only a result: write it first (your reply or a FLD stub), then DRP the rest. u=<real user ID> is optional (records who asked). "
         "FLD keeps a stub; DRP does not.\n"
         "SUM [c=<ids>] r=<ids> [focus]  a summary replaces the r blocks (c = read-only background)\n"
-        "SRC [s=here] <words>  search all stored blocks, also folded and dropped (s=here: this session); load a hit with LOD\n"
+        "SRC [s=here] [since=7d] [until=YYYY-MM-DD] <words>  search blocks incl. folded/dropped; time: <when>=YYYY-MM-DD, today, yesterday or <n>h/d/w; a fold carries the fold time; load LOD\n"
         "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
         "Keep a stub or focus within about 500 characters (hard limit 1500). "
         "A tool call and its result are always handled together. Protection: system prompt; current/previous N real users "

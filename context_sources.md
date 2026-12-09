@@ -57,7 +57,7 @@ file:./hermes_plugin/lynx_blocks/tests/test_notices.py:Pure tests of ticket 1017
 file:./hermes_plugin/lynx_blocks/tests/test_notices_hermes.py:Tests of ticket 1017 that import Hermes: notice through the real pre_llm_call collector, in-loop notice as request-only last message of select_context (ticket 1070), engine re-arm and SUM through a fake ctx.llm, register(ctx) wiring
 file:./hermes_plugin/lynx_blocks/tests/test_ops_parser.py:Tests of ops_parser: every op, ids lists ranges, aliases, rejected lines per rule, limits, fuzz never raises
 file:./hermes_plugin/lynx_blocks/tests/test_report.py:Test of report.py (ticket 1018): the report of a small session in a temp store shows fill, cache, ops, tree and a successful walk check
-file:./hermes_plugin/lynx_blocks/tests/test_search.py:Tests of SRC (ticket 1110): FTS5 index on write and backfill, AND/OR fallback, invalid syntax, ranking, forget-wins, in-context marking, LOD of hits across sessions, ops log, settings
+file:./hermes_plugin/lynx_blocks/tests/test_search.py:Tests of SRC (tickets 1110, 1120): FTS5 index on write and backfill, AND/OR fallback, invalid syntax, ranking, forget-wins, in-context marking, LOD of hits across sessions, ops log, settings, time bounds (since/until, listing mode, now:/range: lines)
 file:./hermes_plugin/lynx_blocks/tests/test_settings.py:Tests for lynx_blocks settings precedence, YAML loading, validation, file reload, and database path independence
 file:./hermes_plugin/lynx_blocks/tests/test_suggestions.py:Tests of ticket 1100: rejected FLD/DRP/SUM ops name a replacement line that is accepted when sent next
 file:./hermes_plugin/lynx_blocks/tests/test_summariser_extra.py:Supplemental tests of SUM message assembly and prompt constraints

@@ -115,8 +115,9 @@ class _Call:
 
     def __init__(self, store, tx, session, frontier, protected, is_real_user, summariser, max_ids,
                  room_chars, pool, presums=None, loaded_to_frontier=True, complete_pairs=False,
-                 chars_per_token=4):
+                 chars_per_token=4, now=None):
         self.store, self.tx, self.session = store, tx, session
+        self.now = now
         self.chars_per_token = chars_per_token
         self.last_loaded = None  # set by an applied LOD: {"parsed": ..., "text": ...}
         self.presums = presums or {}  # id(SumOp) -> result of presummarize
@@ -386,7 +387,8 @@ class _Call:
         try:
             text, reason = search.run_search(self.store, self.session, op, self.frontier, pending=self.src_pending,
                                              max_hits=self.search_cfg["max_hits"],
-                                             summary_chars=self.search_cfg["summary_chars"])
+                                             summary_chars=self.search_cfg["summary_chars"],
+                                             now=self.now)
         except search.SearchError as exc:
             raise _Reject(str(exc)) from None
         return None, text, reason
@@ -698,7 +700,7 @@ def _parsed(op):
 def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=(), is_real_user=None,
               summariser=None, max_ids=DEFAULT_LIMITS.max_ids,
               room_chars=None, loaded_to_frontier=True, complete_pairs=False, chars_per_token=4,
-              search_max_hits=10, search_summary_chars=300, index_budget=3.0):
+              search_max_hits=10, search_summary_chars=300, index_budget=3.0, now=None):
     """Apply parsed ops (output of ``ops_parser.parse_ops``, :class:`LineError` entries included) in order, in one
     transaction; returns one :class:`OpResult` per entry. Every entry is logged in ``ops``.
 
@@ -706,7 +708,9 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
     ``block number -> bool`` (or a set) telling real user messages from injected ones. ``summariser``:
     ``f(context_texts, replace_texts, focus) -> str``. ``max_ids``: limit on blocks after range resolution.
     ``room_chars``: room left before the cleanup line, the only LOD limit (None = no limit; ticket 1020 removed the per-call
-    limit); sizes are rendered characters. ``loaded_to_frontier``: a LOD result block is appended to the frontier (default); with
+    limit); sizes are rendered characters. ``now``: epoch seconds anchoring the SRC ``now:`` line and the display of resolved bounds; the SRC bounds themselves are
+    resolved by the parser (``parse_ops(..., now=...)``). Tests inject both with the same fixed clock.
+    ``loaded_to_frontier``: a LOD result block is appended to the frontier (default); with
     False it is only recorded (file, ``loaded_from`` edges, ``OpResult.content``) and the caller delivers the text itself
     (ticket 1015: the ``context_ops`` tool result row carries the content and is the leaf). ``complete_pairs`` (ticket 1023, id style
     ``tools_only``: the call has no ID the model sees): a tool call and its result are removed together when only one is named. ``chars_per_token``:
@@ -735,7 +739,7 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
                     presums[id(op)] = pre
     with store.transaction(numbers) as tx:
         call = _Call(store, tx, session, store.frontier(session), protected, is_real_user, summariser, max_ids,
-                     room_chars, pool, presums, loaded_to_frontier, complete_pairs, chars_per_token)
+                     room_chars, pool, presums, loaded_to_frontier, complete_pairs, chars_per_token, now=now)
         call.search_cfg = {"max_hits": search_max_hits, "summary_chars": search_summary_chars}
         call.src_pending = src_pending
         fill = store._fill(call.frontier)

@@ -110,12 +110,14 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `abstract.max_tokens` | `LYNX_BLOCKS_ABSTRACT_MAX_TOKENS` | `4000` | Maximum abstract output tokens (reasoning included; sized for mandatory-reasoning models, ticket 1035). After a no-text failure the next try doubles the budget, capped at 16000 (ticket 1036). |
 | `abstract.max_chars` | `LYNX_BLOCKS_ABSTRACT_MAX_CHARS` | `1500` | Hard limit of an abstract in characters (same limit as stub texts); the target of 1000 stays in the prompt. Longer answers are shortened once by the model (the too-long abstract alone is sent, target 1000), then cut at a sentence or line boundary with ` [...]` appended (ticket 1036). |
 | `abstract.parallel` | `LYNX_BLOCKS_ABSTRACT_PARALLEL` | `2` | Abstract calls at the same time. |
-| `search.max_hits` | `LYNX_BLOCKS_SEARCH_MAX_HITS` | `10` | Hits returned by one `SRC` (full-text search over the stored blocks, ticket 1110). |
+| `search.max_hits` | `LYNX_BLOCKS_SEARCH_MAX_HITS` | `10` | Hits returned by one `SRC` (full-text search over the stored blocks, tickets 1110, 1120); also the cap of the listing mode (`SRC` with time bounds but no query). |
 | `search.summary_chars` | `LYNX_BLOCKS_SEARCH_SUMMARY_CHARS` | `300` | Characters of the summary shown per `SRC` hit (abstract, stub/summary text or headline; the match snippet is added). |
 | `ops.max_ops` | — | `50` | Operations accepted per `context_ops` call. |
 | `ops.max_ids` | — | `200` | IDs or ranges accepted per field. |
 | `ops.target_text` | — | `500` | Recommended stub/focus length in characters. |
 | `ops.max_text` | — | `1500` | Hard stub/focus length limit in characters. |
+
+`SRC` syntax (ticket 1120): `SRC [s=here|all] [since=<when>] [until=<when>] [<query>]`. `<when>` is an absolute local date `YYYY-MM-DD` (day bounds cover the whole local day), `today`, `yesterday`, or `<n>h` / `<n>d` / `<n>w` (back from now). Fields come first, in any order, each at most once; a word without `=` is the query. An empty query with at least one bound lists the newest blocks in the range (newest first, via `ORDER BY id`, capped by `search.max_hits`, summary-only lines). `since`/`until` filter on the block's creation time (`blocks.created_at`); an abstract hit is filtered, ranked and shown by its leaf's time. A fold carries the fold time, not the age of the lines it folded. Every `SRC` result starts with a `now:` line (and `range:` when bounds were given), so the model sees the current local date and the resolved bounds.
 
 Abstract calls write `usage` rows with `source = 'abstract'` and purpose `lynx_blocks.abstract`.
 
