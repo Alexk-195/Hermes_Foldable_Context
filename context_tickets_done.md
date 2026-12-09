@@ -78,4 +78,8 @@ file:./tickets/done/1070_ticket.md:# Ticket 1070: Cleanup notices outside tool r
 file:./tickets/done/1070_ticket_result.md:# Ticket 1070 Result
 file:./tickets/done/1080_ticket.md:# Ticket 1080: Make context_ops reachable through every door: tool-search bridge and system prompt
 file:./tickets/done/1080_ticket_result.md:# Ticket 1080 Result
+file:./tickets/done/1100_ticket.md:# Ticket 1100: Rejected ops suggest a valid replacement
+file:./tickets/done/1100_ticket_result.md:# Ticket 1100 Result
+file:./tickets/done/1110_ticket.md:# Ticket 1110: Search memories: full-text search over the blocks
+file:./tickets/done/1110_ticket_result.md:# Ticket 1110 Result
 
