@@ -91,7 +91,7 @@ class EngineConfig:
     * ``keep_users`` (N, default 2): real user messages protected before the current one (``LYNX_BLOCKS_PROTECT_USERS``);
     * ``keep_pairs`` (K, default 3): newest tool pairs of the running turn that are protected (``LYNX_BLOCKS_PROTECT_PAIRS``);
     * ``cleanup_fraction``: LOD (the only LOD limit; whole block or lines ``B-x:<from>-<to>``) may not take the fill above this share of the context window (0 = no such limit;
-      ``LYNX_BLOCKS_CLEANUP_FRACTION``, default 0.65; the cleanup notice of ticket 1017 uses the same line);
+      ``LYNX_BLOCKS_CLEANUP_FRACTION``, default 0.50; the cleanup notice of ticket 1017 uses the same line);
     * ``emergency_fraction``: the emergency line, share of the window above which ``should_compress`` is True and
       ``update_model`` sets ``threshold_tokens`` (``LYNX_BLOCKS_EMERGENCY_FRACTION``, default 0.90);
     * ``emergency_target``: share of the window the emergency ladder of ``compress()`` folds down to

@@ -82,7 +82,7 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | File key | Environment override | Default | Purpose |
 |---|---|---:|---|
 | `db` | `LYNX_BLOCKS_DB` | `~/.local/share/lynx_blocks/lynx_blocks.db` | Database path; block files live in `<db stem>.blocks/` next to it (e.g. `lynx_blocks.blocks/`). |
-| `cleanup_fraction` | `LYNX_BLOCKS_CLEANUP_FRACTION` | `0.65` | Cleanup-notice threshold; `0` disables notices. |
+| `cleanup_fraction` | `LYNX_BLOCKS_CLEANUP_FRACTION` | `0.50` | Cleanup-notice threshold; `0` disables notices. |
 | `emergency_fraction` | `LYNX_BLOCKS_EMERGENCY_FRACTION` | `0.90` | Emergency-folding threshold. |
 | `emergency_target` | `LYNX_BLOCKS_EMERGENCY_TARGET` | `0.50` | Target fill after emergency folding. |
 | `notice_step` | `LYNX_BLOCKS_NOTICE_STEP` | `0.10` | Above the cleanup line the notice repeats after every further share of the window (once per step, more urgent each time); `0` = one notice per crossing. |

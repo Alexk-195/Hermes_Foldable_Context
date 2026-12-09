@@ -19,7 +19,7 @@ DEFAULT_DB = "~/.local/share/lynx_blocks/lynx_blocks.db"
 DEFAULT_CONFIG = "~/.local/share/lynx_blocks/config.yaml"
 DEFAULTS: dict[str, Any] = {
     "db": DEFAULT_DB,
-    "cleanup_fraction": 0.65,
+    "cleanup_fraction": 0.50,
     "emergency_fraction": 0.90,
     "emergency_target": 0.50,
     "notice_step": 0.10,

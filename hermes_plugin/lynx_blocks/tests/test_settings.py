@@ -38,7 +38,7 @@ def test_example_file_documents_every_setting_and_loads(tmp_path, monkeypatch):
     config = EngineConfig.from_env()
 
     assert config.db == str(Path(DEFAULTS["db"]).expanduser())
-    assert (config.cleanup_fraction, config.emergency_fraction, config.emergency_target) == (0.65, 0.90, 0.50)
+    assert (config.cleanup_fraction, config.emergency_fraction, config.emergency_target) == (0.50, 0.90, 0.50)
     assert (config.keep_users, config.keep_pairs, config.chars_per_token) == (2, 3, 4)
     assert (config.sum_model, config.sum_provider, config.sum_timeout, config.sum_max_tokens, config.sum_stub) == (
         "", "", 120.0, 8000, False)
