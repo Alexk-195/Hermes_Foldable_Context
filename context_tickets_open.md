@@ -3,4 +3,6 @@
 
 file:./tickets/open/1070_ticket.md:# Ticket 1070: Cleanup notices outside tool results
 file:./tickets/open/1070_ticket_result.md:# Ticket 1070 Result
+file:./tickets/open/1080_ticket.md:# Ticket 1080: Make context_ops reachable through every door: tool-search bridge and system prompt
+file:./tickets/open/1080_ticket_result.md:# Ticket 1080 Result
 

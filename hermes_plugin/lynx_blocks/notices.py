@@ -216,14 +216,18 @@ def _short(chars):
     return "%.1fk chars" % (chars / 1000.0) if chars >= 1000 else "%d chars" % chars
 
 
+NOTICE_PREFIX = "Operator request: context cleanup"  # the system prompt block (engine.py) names this wording
 URGENCY = (
-    "Call the context_ops tool once now, before you carry on with the task, to tidy up: fold finished work into short stubs "
+    "Please call context_ops once now, before you carry on with the task, to tidy up: fold finished work into short stubs "
     "(FLD), summarise (SUM), or drop what is no longer needed (DRP); one call may hold several ops. Then continue.",
-    "REMINDER: call context_ops now, before the next tool call; the context kept growing after the first notice. Fold "
-    "the largest finished blocks below (FLD) or drop them (DRP). Then continue.",
+    "REMINDER: please call context_ops now, before the next tool call; the context kept growing after the first request. "
+    "Fold the largest finished blocks below (FLD) or drop them (DRP). Then continue.",
     "URGENT: your next call must be context_ops; the context is still growing and the cleanup has not happened. Fold or "
     "drop the largest blocks below. Do not read or fetch anything else first.",
 )
+EXAMPLE = ("context_ops is one of your own tools, listed with read_file and the others: call it by name, not through "
+           "tool_search or tool_call. Example call: context_ops with ops = \"FLD %s %s\".")
+EXAMPLE_STUB = "finished, result not needed"
 EMERGENCY_WARNING = (
     "At %g%% of the window the system folds the oldest blocks itself, into summaries (or, if no summary can be written, "
     "stubs that list headlines); choosing what to fold or drop yourself keeps what you still need.")
@@ -247,15 +251,15 @@ def build_notice(store, session, config, fill, window, level=None):
         level = notices_in_cycle(store, session) + 1
     pct = round(100.0 * fill / window, 1) if window else 0
     urgency = URGENCY[min(max(level, 1), len(URGENCY)) - 1]
-    title = "context cleanup" if level <= 1 else "context cleanup, reminder %d" % (level - 1)
-    head = ("[CONTEXT ENGINE NOTICE - %s | from the lynx_blocks context engine, not from a tool or the user] %s "
-            "Your context is about %g%% full (about %d of %d tokens); the cleanup line is %g%%. "
-            "Do not mention this notice to the user."
-            % (title, urgency, pct, fill, window, round(config.cleanup_fraction * 100, 2)))
+    title = NOTICE_PREFIX if level <= 1 else "%s, reminder %d" % (NOTICE_PREFIX, level - 1)
+    cands = candidates(store, session, config)
+    example = EXAMPLE % (cands[0][0] if cands else "B-a..B-d", EXAMPLE_STUB)
+    head = ("%s. %s Your context is about %g%% full (about %d of %d tokens); the cleanup line is %g%%. %s "
+            "Do not mention this request to the user."
+            % (title, urgency, pct, fill, window, round(config.cleanup_fraction * 100, 2), example))
     lines = [head]
     if level > 1 and getattr(config, "emergency_fraction", 0):
         lines.append(EMERGENCY_WARNING % round(config.emergency_fraction * 100, 2))
-    cands = candidates(store, session, config)
     if cands:
         lines.append("Largest foldable blocks (ID, size, first line):")
         for ids, chars, first in cands:

@@ -458,11 +458,24 @@ def test_standing_notice_needs_a_notice_row_the_line_and_no_applied_main_op(stor
     usage(store, 700)
     assert notices.standing_notice(store, S, cfg()) is None  # nothing was given yet: only check_notice starts a crossing
     assert notices.check_notice(store, S, cfg(), "tool_loop")
-    assert "CONTEXT ENGINE NOTICE" in notices.standing_notice(store, S, cfg())
-    assert "CONTEXT ENGINE NOTICE" in notices.standing_notice(store, S, cfg())  # again and again
+    assert "Operator request: context cleanup" in notices.standing_notice(store, S, cfg())
+    assert "Operator request: context cleanup" in notices.standing_notice(store, S, cfg())  # again and again
     usage(store, 300)
     assert notices.standing_notice(store, S, cfg()) is None  # below the line
     usage(store, 700)
     store.conn.execute("INSERT INTO ops (session, code, raw, author, result, reason, created_at) "
                        "VALUES (?, 'FLD', 'x', 'main_llm', 'applied', '', 9999999999)", (S,))
     assert notices.standing_notice(store, S, cfg()) is None  # the model tidied up
+
+
+def test_notice_is_an_operator_request_with_example_from_listed_ids(store):
+    """Ticket 1080: plain operator wording, no bracket header, an example op with a listed block ID span, direct-call hint."""
+    fill_session(store, pairs=4)
+    text = notices.build_notice(store, S, cfg(keep_users=1, keep_pairs=0), 900, WINDOW)
+    assert text.startswith(notices.NOTICE_PREFIX + ".") and "[CONTEXT ENGINE NOTICE" not in text
+    first_id = text.split("Largest foldable blocks (ID, size, first line):\n- ")[1].split()[0]
+    assert 'Example call: context_ops with ops = "FLD %s ' % first_id in text
+    assert "call it by name, not through tool_search or tool_call" in text
+    for level, marker in ((2, "reminder 1"), (3, "reminder 2")):
+        assert marker in notices.build_notice(store, S, cfg(keep_users=1, keep_pairs=0), 900, WINDOW, level)
+

@@ -15,6 +15,7 @@ from conv_helpers import Conv
 from engine import LynxBlocksEngine
 from hooks import LynxHooks
 from test_engine import SID, Host, ids_in
+import notices as notices_mod
 from test_notices import FakeLlm
 from tools.calls import _apply_transform_tool_result_hook
 from tools.context import CallIds
@@ -98,10 +99,10 @@ def test_notice_in_a_tool_loop_is_a_request_only_message_after_the_last_tool_res
     loop_step(host, raw)
     assert host.conv.rows[-1]["content"] == raw  # the hook did not touch the result
     b = host.request()
-    assert b[-1]["role"] == "user" and b[-2]["role"] == "tool" and raw in b[-2]["content"] and "NOTICE" not in b[-2]["content"]
-    assert b[-1]["content"].startswith("[CONTEXT ENGINE NOTICE - context cleanup")
-    assert "not from a tool" in b[-1]["content"] and "context_ops" in b[-1]["content"] and "Largest foldable blocks" in b[-1]["content"]
-    assert all("NOTICE" not in str(m.get("content")) for m in b[:-1])
+    assert b[-1]["role"] == "user" and b[-2]["role"] == "tool" and raw in b[-2]["content"] and "Operator request" not in b[-2]["content"]
+    assert b[-1]["content"].startswith("Operator request: context cleanup")
+    assert "Example call: context_ops" in b[-1]["content"] and "context_ops" in b[-1]["content"] and "Largest foldable blocks" in b[-1]["content"]
+    assert all("Operator request" not in str(m.get("content")) for m in b[:-1])
     assert json.dumps(b[:len(a)], sort_keys=True) == sent  # cache prefix: the earlier request is untouched
     assert eng.store().last_notice(SID)["place"] == "tool_loop"
 
@@ -114,22 +115,22 @@ def test_loop_notice_is_never_stored_nor_registered_and_the_rest_renders_identic
     loop_step(host, "fresh " + "q" * 2000)
     with_notice = host.request()
     blocks_before = eng.store().conn.execute("SELECT COUNT(*) FROM blocks").fetchone()[0]  # the new rows are leaves now
-    assert "CONTEXT ENGINE NOTICE" in with_notice[-1]["content"]
+    assert "Operator request: context cleanup" in with_notice[-1]["content"]
     # nothing was registered for the notice; the stored rows do not contain it
     assert eng.store().conn.execute("SELECT COUNT(*) FROM blocks").fetchone()[0] == blocks_before
-    assert all("NOTICE" not in str(r.get("content")) for r in host.conv.rows)
-    assert all("CONTEXT ENGINE NOTICE" not in n.text for n in eng.store().render(SID))
+    assert all("Operator request" not in str(r.get("content")) for r in host.conv.rows)
+    assert all("Operator request: context cleanup" not in n.text for n in eng.store().render(SID))
     # the same crossing is not written twice; the standing notice is shown again, the rest is the same bytes
     again = host.request()
     assert eng.store().conn.execute("SELECT COUNT(*) FROM blocks").fetchone()[0] == blocks_before
     assert eng.store().conn.execute("SELECT COUNT(*) FROM notices WHERE kind='notice'").fetchone()[0] == 1
     assert json.dumps(again[:-1], sort_keys=True) == json.dumps(with_notice[:-1], sort_keys=True)
-    assert again[-1]["content"].startswith("[CONTEXT ENGINE NOTICE")
+    assert again[-1]["content"].startswith("Operator request: context cleanup")
     again = again[:-1]
     # a durable commit keeps the notice out of the stored list as well
     out = host.tool("FLD %s..%s done" % tuple(ids_in(again)[2:4]))
     assert "applied" in out
-    assert all("NOTICE" not in str(r.get("content")) for r in host.conv.rows)
+    assert all("Operator request" not in str(r.get("content")) for r in host.conv.rows)
 
 
 def test_loop_notice_repeats_per_step_and_not_at_the_start_of_a_turn(wired):
@@ -147,7 +148,7 @@ def test_loop_notice_repeats_per_step_and_not_at_the_start_of_a_turn(wired):
     # a request that ends in a user message (turn start) gets no loop notice from select_context
     host.conv.assistant("ok")
     host.conv.user("next question")
-    assert all("CONTEXT ENGINE NOTICE" not in str(m.get("content")) for m in host.request())
+    assert all("Operator request: context cleanup" not in str(m.get("content")) for m in host.request())
 
 
 def test_turn_start_notice_extends_only_the_current_user_message(wired):
@@ -291,21 +292,21 @@ def test_standing_notice_repeats_on_every_request_until_an_op_is_applied_or_the_
     respond(eng, host, 400)
     loop_step(host, "a" * 2000, "c1")
     r1 = respond(eng, host, 950)
-    assert "CONTEXT ENGINE NOTICE" in r1[-1]["content"]
+    assert "Operator request: context cleanup" in r1[-1]["content"]
     r2 = host.request()
     r3 = host.request()
     for r in (r2, r3):
-        assert r[-1]["role"] == "user" and "CONTEXT ENGINE NOTICE - context cleanup" in r[-1]["content"]
+        assert r[-1]["role"] == "user" and "Operator request: context cleanup" in r[-1]["content"]
         assert json.dumps(r[:-1], sort_keys=True) == json.dumps(r1[:-1], sort_keys=True)  # only the trailing notice may differ
     assert eng.store().conn.execute("SELECT COUNT(*) FROM notices WHERE kind='notice'").fetchone()[0] == 1
-    assert all("NOTICE" not in str(r.get("content")) for r in host.conv.rows)
+    assert all("Operator request" not in str(r.get("content")) for r in host.conv.rows)
     # a rejected op does not count; an applied one ends the repetition
     host.tool("FLD B-ZZZZ nothing")
-    assert "CONTEXT ENGINE NOTICE" in host.request()[-1]["content"]
+    assert "Operator request: context cleanup" in host.request()[-1]["content"]
     ids = ids_in(host.request()[:-1])
     assert "applied" in host.tool("FLD %s..%s done" % (ids[2], ids[3]))
     host.conv.call(result="next\n" + "n" * 100)
-    assert "CONTEXT ENGINE NOTICE" not in str(host.request()[-1].get("content"))
+    assert "Operator request: context cleanup" not in str(host.request()[-1].get("content"))
 
 
 def test_standing_notice_ends_when_the_fill_falls_below_the_line(wired):
@@ -315,11 +316,11 @@ def test_standing_notice_ends_when_the_fill_falls_below_the_line(wired):
     fill(host)
     respond(eng, host, 400)
     loop_step(host, "a" * 2000, "c1")
-    assert "CONTEXT ENGINE NOTICE" in respond(eng, host, 950)[-1]["content"]
-    assert "CONTEXT ENGINE NOTICE" in host.request()[-1]["content"]
+    assert "Operator request: context cleanup" in respond(eng, host, 950)[-1]["content"]
+    assert "Operator request: context cleanup" in host.request()[-1]["content"]
     eng.update_from_response({"prompt_tokens": 200, "completion_tokens": 5, "total_tokens": 205})  # provider: small prompt
     assert eng.store().last_notice(SID)["kind"] == "rearm"
-    assert all("CONTEXT ENGINE NOTICE" not in str(m.get("content")) for m in host.request())
+    assert all("Operator request: context cleanup" not in str(m.get("content")) for m in host.request())
 
 
 def test_notice_size_is_remembered_in_the_usage_row(wired):
@@ -329,6 +330,15 @@ def test_notice_size_is_remembered_in_the_usage_row(wired):
     respond(eng, host, 400)
     loop_step(host, "a" * 2000, "c1")
     req = host.request()
-    assert "CONTEXT ENGINE NOTICE" in req[-1]["content"]
+    assert "Operator request: context cleanup" in req[-1]["content"]
     eng.update_from_response({"prompt_tokens": 900, "completion_tokens": 5, "total_tokens": 905})
     assert eng.store().last_usage(SID)["notice_chars"] == len(req[-1]["content"])
+
+
+def test_system_prompt_block_is_short_stable_and_names_the_notice_wording():
+    from engine import SYSTEM_PROMPT_BLOCK
+    assert len(SYSTEM_PROMPT_BLOCK) <= 600
+    assert make().system_prompt_block() == SYSTEM_PROMPT_BLOCK
+    assert notices_mod.NOTICE_PREFIX in SYSTEM_PROMPT_BLOCK
+    for word in ("context_ops", "read_file", "tool_search", "tool_call", "FLD", "LOD", "DRP", "SUM"):
+        assert word in SYSTEM_PROMPT_BLOCK
