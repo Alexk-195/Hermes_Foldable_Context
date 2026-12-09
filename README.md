@@ -1,5 +1,9 @@
 # Lynx Blocks: persistent context trees for Hermes agents
 
+The agent is in charge of its own memory. No outside process silently rewrites its history: Lynx Blocks lets the model itself run long tasks — hours, thousands of messages, tool-loop after tool-loop — without uncontrolled automatic compaction firing from the outside. Compaction becomes a deliberate, stepwise act performed by the very mind that needs the knowledge: fold what is cold, keep what is hot, restore anything on demand. Every cut is precise (block by block, line by line), every cut is recorded, and nothing is ever lost — folded content stays one `LOD` away.
+
+As far as we know, this is new: agents have never before edited their own context live, inside a production harness, as part of ordinary tool use — measuring fill levels, receiving step-by-step nudges, and compacting their own window exactly as much as the moment requires. No separate summariser guessing what the next turn needs, no 90 % cliff where the harness panics and rewrites everything. The model simply keeps its own house in order, continuously, while the work proceeds.
+
 Lynx Blocks is a Hermes Agent `ContextEngine` plugin that keeps conversation knowledge in a persistent, traceable tree. The active context is the tree frontier: `FLD` folds blocks into stubs, `SUM` creates summaries, `LOD` restores blocks, and `DRP` removes them from active context without deleting them.
 
 The main model applies operations immediately through the `context_ops` tool. Block content is stored in read-only Markdown files; SQLite stores IDs, metadata, references, and the operation log.
