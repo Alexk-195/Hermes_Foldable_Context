@@ -1,5 +1,5 @@
 # @file_purpose Block ID codec: B- prefix, Crockford Base32, Luhn mod 32 check character; parsing of ID lists with ranges kept as endpoints
-# @keywords block_id encode decode B- Crockford Base32 Luhn mod 32 check character InvalidBlockIdError BlockIdListError parse_id_items IdRange format_item range LineRange line range lookalike probable typo shortest big-endian
+# @keywords block_id encode decode B- Crockford Base32 Luhn mod 32 check character InvalidBlockIdError BlockIdListError parse_id_items IdRange format_item range LineRange line range lookalike probable typo shortest big-endian decode_unchecked
 """Typo-safe block IDs, a faithful Python port of lynx_index ``Uid`` and ``CrockfordBase32Luhn32``.
 
 A block ID is ``B-<payload><check>``, e.g. ``B-1Y``. The payload is the machine-wide block row number
@@ -165,6 +165,24 @@ def decode(text):
     if number > MAX_ID:
         raise InvalidBlockIdError(t, "number too large")
     return number
+
+
+def decode_unchecked(text):
+    """Number of an ID whose check character is wrong (ticket 1100), or None when the text has no usable shape.
+
+    Like :func:`decode` but the Luhn check is not enforced, so a typo in the check character still yields the number the
+    model most likely meant. Used only to build suggestions, never to accept an ID."""
+    t = text.strip() if isinstance(text, str) else ""
+    dash = t.find("-")
+    if dash < 0 or t[:dash].strip().upper() != PREFIX:
+        return None
+    cleaned = t[dash + 1:].replace("-", "").replace(" ", "")
+    if len(cleaned) < 2 or any(not c.isascii() or c not in _CHAR_TO_VAL for c in cleaned):
+        return None
+    number = 0
+    for c in cleaned[:-1]:
+        number = (number << 5) | _CHAR_TO_VAL[c]
+    return number if number <= MAX_ID else None
 
 
 @dataclass(frozen=True)

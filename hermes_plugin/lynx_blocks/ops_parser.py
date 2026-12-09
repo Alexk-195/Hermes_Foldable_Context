@@ -111,6 +111,9 @@ class LineError:
     line_no: int
     raw: str
     message: str
+    op: str = ""  # ticket 1100: set when the IDs of a FLD/DRP line were bad; with ``expr`` and ``rest`` it lets
+    expr: str = ""  # apply_ops build a suggestion (the parser has no context): code, the ID expression as
+    rest: str = ""  # written, and the text after it (stub, or u= field)
 
 
 ParsedOp = Union[FoldOp, LoadOp, DropOp, SumOp]
@@ -118,7 +121,10 @@ Result = Union[ParsedOp, LineError]
 
 
 class _Reject(Exception):
-    """Internal: a line is invalid; the message is the part after ``line N: ``."""
+    """Internal: a line is invalid; the message is the part after ``line N: ``. ``ctx`` is ``(op, expr, rest)`` when the
+    IDs of a FLD/DRP line were the problem (ticket 1100)."""
+
+    ctx = None
 
 
 def _take_ids(s):
@@ -226,7 +232,12 @@ def _parse_line(line_no, raw, line, limits):
         if key and key not in _OWN_FIELDS.get(op, set()):
             raise _Reject("%s does not take %s= (usage: %s)" % (op, key, usage))
         raise _Reject("%s needs block IDs first (usage: %s)" % (op, usage))
-    ids = _ids(expr, op, limits, allow_lines=(op == "LOD"))
+    try:
+        ids = _ids(expr, op, limits, allow_lines=(op == "LOD"))
+    except _Reject as exc:
+        if op in ("FLD", "DRP") and expr:
+            exc.ctx = (op, expr, rest)
+        raise
     allowed = _OWN_FIELDS.get(op, set())
     fields, rest = _take_fields(rest, op, allowed, limits)
     if op == "FLD":
@@ -296,7 +307,8 @@ def parse_ops(text, limits=DEFAULT_LIMITS):
         try:
             results.append(_parse_line(line_no, raw, line, limits))
         except _Reject as exc:
-            results.append(LineError(line_no, raw, "line %d: %s" % (line_no, exc)))
+            op, expr, rest = exc.ctx or ("", "", "")
+            results.append(LineError(line_no, raw, "line %d: %s" % (line_no, exc), op, expr, rest))
         except Exception as exc:  # defensive: the parser must never raise
             results.append(LineError(line_no, raw, "line %d: cannot parse (%s)" % (line_no, type(exc).__name__)))
     return results

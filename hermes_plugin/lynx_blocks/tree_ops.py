@@ -155,7 +155,7 @@ class _Call:
         for it in items:
             if isinstance(it, block_id.IdRange):
                 ends = [(_name(e), pos.get(e)) for e in (it.start, it.end)]
-                bad = [n for n, p in ends if p is None]
+                bad = [n + self.near_text(e) for (n, p), e in zip(ends, (it.start, it.end)) if p is None]
                 if bad:
                     errors.append("range %s: %s not in the current context (both ends must be)"
                                   % (block_id.format_item(it), " and ".join(bad)))
@@ -167,9 +167,9 @@ class _Call:
                         add(b)
             else:
                 if self.store.info(it) is None:
-                    errors.append("%s: unknown ID" % _name(it))
+                    errors.append("%s: unknown ID%s" % (_name(it), self.near_text(it) if on_frontier else ""))
                 elif on_frontier and it not in pos:
-                    errors.append("%s: %s" % (_name(it), self.not_in_context(it)))
+                    errors.append("%s: %s%s" % (_name(it), self.not_in_context(it), self.near_text(it)))
                 else:
                     add(it)
         if errors and skipped is None:
@@ -191,6 +191,141 @@ class _Call:
         if by:
             text += " on request of %s" % _name(by)
         return text + ")"
+
+    # ---------------------------------------------------------------- suggestions (ticket 1100)
+
+    def near_text(self, number):
+        """`` (nearest visible IDs: B-a before, B-b after)`` for a block that is not in the context; ``""`` if none."""
+        nums = sorted(self.frontier)
+        before = [b for b in nums if b < number]
+        after = [b for b in nums if b > number]
+        parts = (["%s before" % _name(before[-1])] if before else []) + (["%s after" % _name(after[0])] if after else [])
+        return " (nearest visible IDs: %s)" % ", ".join(parts) if parts else ""
+
+    def whole_pairs(self, lo, hi, pos):
+        """Frontier positions ``lo..hi`` made to hold whole tool pairs: widened if that touches no protected block,
+        else narrowed from the ends; None when nothing is left."""
+        def outside(k, a, b):
+            return any(m in pos and not a <= pos[m] <= b for m in self.store.pair_group(self.frontier[k]))
+
+        a, b = lo, hi
+        while True:
+            extra = [pos[m] for k in range(a, b + 1) for m in self.store.pair_group(self.frontier[k])
+                     if m in pos and not a <= pos[m] <= b]
+            if not extra:
+                break
+            a, b = min([a] + extra), max([b] + extra)
+        if not any(self.frontier[k] in self.protected for k in range(a, b + 1)):
+            return a, b
+        a, b = lo, hi
+        while a <= b:
+            if outside(a, a, b):
+                a += 1
+            elif outside(b, a, b):
+                b -= 1
+            else:
+                return a, b
+        return None
+
+    def suggest(self, items, verb):
+        """A replacement for the ID items of a rejected op that would be accepted: ``(expression, note)``.
+
+        Range ends that are not in the context are trimmed to the nearest frontier block inside the range; protected
+        blocks are cut out; the rest is made whole tool pairs. A single item gives only its largest remaining run
+        (one stub, one range); a list keeps every run. The result is checked with the real rules (``resolve`` and
+        ``check_removable``), so it is only returned when it would be accepted. ``expression`` is ``""`` when nothing
+        valid exists; ``note`` then says so if the whole range is protected."""
+        pos = {b: i for i, b in enumerate(self.frontier)}
+        ordered = sorted(self.frontier)
+        slices = []
+        for it in items:
+            if isinstance(it, block_id.IdRange):
+                i, j = pos.get(it.start), pos.get(it.end)
+                if i is None:
+                    after = [b for b in ordered if b > it.start]
+                    i = pos[after[0]] if after else None
+                if j is None:
+                    before = [b for b in ordered if b < it.end]
+                    j = pos[before[-1]] if before else None
+                if i is not None and j is not None and i <= j:
+                    slices.append((i, j))
+            elif isinstance(it, int) and it in pos:
+                slices.append((pos[it], pos[it]))
+        wanted = sorted({k for i, j in slices for k in range(i, j + 1)})
+        runs, cur = [], []
+        for k in wanted:
+            if self.frontier[k] in self.protected:
+                runs, cur = (runs + [cur], []) if cur else (runs, cur)
+                continue
+            if cur and k != cur[-1] + 1:
+                runs, cur = runs + [cur], []
+            cur.append(k)
+        if cur:
+            runs.append(cur)
+        spans = []
+        for run in runs:
+            span = self.whole_pairs(run[0], run[-1], pos)
+            if span is None:
+                continue
+            if spans and span[0] <= spans[-1][1] + 1:
+                span = (spans[-1][0], max(span[1], spans[-1][1]))
+                spans.pop()
+            spans.append(span)
+        if not spans:
+            return "", ("nothing in this range can be %s now" % verb) if wanted else ""
+        if len(items) == 1:
+            spans = [max(spans, key=lambda sp: sp[1] - sp[0])]
+        new = [self.frontier[a] if a == b else block_id.IdRange(self.frontier[a], self.frontier[b]) for a, b in spans]
+        try:  # the suggestion must pass the same checks as the next op will
+            self.check_removable(self.resolve(new, True, "suggestion"), "suggestion")
+        except _Reject:
+            return "", ""
+        return ",".join(block_id.format_item(i) for i in new), ""
+
+    def hint(self, items, verb, build):
+        """Text appended to a rejection: ``; suggestion: <op line>`` (``build(expression)``) or the note."""
+        expr, note = self.suggest(items, verb)
+        if expr:
+            return "; suggestion: " + build(expr)
+        return "; " + note if note else ""
+
+    def line_error(self, err):
+        """Text of a parse error. For a FLD/DRP line with a bad ID the number behind the typo is looked up here, where the
+        context is known (the parser has none): the visible block with that number ("did you mean"), or the nearest
+        visible IDs, and a suggested line."""
+        if not err.op:
+            return err.message
+        pos = set(self.frontier)
+        items, notes, typo = [], [], False
+        for part in (p.strip() for p in err.expr.split(",")):
+            ends = part.split("..")
+            if not part or len(ends) > 2:
+                return err.message
+            numbers = []
+            for text in ends:
+                try:
+                    number = block_id.decode(text)
+                except block_id.InvalidBlockIdError:
+                    number = block_id.decode_unchecked(text)
+                    if number is None:
+                        return err.message
+                    typo = True
+                    if number in pos:
+                        notes.append("%s: did you mean %s?" % (text.strip(), _name(number)))
+                    else:
+                        known = self.store.info(number) is not None
+                        notes.append("%s: no block %s%s" % (text.strip(), _name(number), self.near_text(number)) if not known
+                                     else "%s: %s %s%s" % (text.strip(), _name(number), self.not_in_context(number),
+                                                          self.near_text(number)))
+                numbers.append(number)
+            items.append(block_id.IdRange(*numbers) if len(numbers) == 2 else numbers[0])
+        if not typo:
+            return err.message
+        verb = "folded" if err.op == "FLD" else "dropped"
+        text = err.rest.strip()
+        build = (lambda e: "FLD %s %s" % (e, _short_text(text))) if err.op == "FLD" else \
+                (lambda e: ("DRP %s %s" % (e, text)).strip())
+        return err.message + "".join("; " + n for n in notes) + self.hint(items, verb, build)
 
     def check_removable(self, ids, what):
         """Protection and tool pairs for blocks that leave the context (``ids`` are all in the context). Returns the blocks
@@ -241,8 +376,10 @@ class _Call:
     # ---------------------------------------------------------------- ops
 
     def fold(self, op, op_id):
-        ids = self.resolve(op.ids, True, "FLD")
-        ids = self.check_removable(ids, "FLD")
+        try:
+            ids = self.check_removable(self.resolve(op.ids, True, "FLD"), "FLD")
+        except _Reject as exc:
+            raise _Reject(str(exc) + self.hint(op.ids, "folded", lambda e: "FLD %s %s" % (e, _short_text(op.text)))) from None
         new = self.tx.new_block(self.take("fold"), op.text, op_id)
         for i, b in enumerate(ids):
             self.tx.add_edge(new, b, "fold", i, op_id)
@@ -253,7 +390,13 @@ class _Call:
     def sum_inputs(self, op):
         """Resolve and validate a SUM against the current frontier (read only); returns ``(r, c, context_texts,
         replace_texts)``; raises _Reject."""
-        r = self.resolve(op.r, True, "r=")
+        try:
+            r = self.resolve(op.r, True, "r=")
+            r = self.check_removable(r, "SUM")
+        except _Reject as exc:
+            raise _Reject(str(exc) + self.hint(op.r, "summarized", lambda e: "SUM %sr=%s%s" % (
+                "c=%s " % ",".join(block_id.format_item(i) for i in op.c) if op.c else "", e,
+                " " + _short_text(op.text) if op.text else ""))) from None
         c = self.resolve(op.c, False, "c=") if op.c else []
         both = sorted(set(r) & set(c))
         if both:
@@ -262,7 +405,6 @@ class _Call:
             err = self.readable(b)
             if err:
                 raise _Reject("c= %s: %s" % (_name(b), err))
-        r = self.check_removable(r, "SUM")
         return r, c, [self.store.render_block(b) for b in c], [self.store.render_block(b) for b in r]
 
     def presummarize(self, op):
@@ -310,8 +452,11 @@ class _Call:
         return new, None, ""
 
     def drop(self, op, op_id):
-        ids = self.resolve(op.ids, True, "DRP")
-        ids = self.check_removable(ids, "DRP")
+        try:
+            ids = self.check_removable(self.resolve(op.ids, True, "DRP"), "DRP")
+        except _Reject as exc:
+            raise _Reject(str(exc) + self.hint(op.ids, "dropped", lambda e: "DRP %s%s" % (
+                e, "" if op.u is None else " u=" + _name(op.u)))) from None
         if op.u is not None:
             if op.u in ids:
                 raise _Reject("u= %s is itself dropped by this op" % _name(op.u))
@@ -505,6 +650,12 @@ class _Call:
         return out
 
 
+def _short_text(text, limit=80):
+    """Stub or focus as shown in a suggested line: at most ``limit`` characters."""
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
 def _union(ranges):
     """Sorted, merged ``(first, last)`` ranges (touching ranges are merged)."""
     out = []
@@ -583,7 +734,7 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
             op_id = tx.next_op_id()
             before = fill
             if isinstance(op, LineError):
-                res = OpResult(op.line_no, op.raw, "ERR", "rejected", op.message)
+                res = OpResult(op.line_no, op.raw, "ERR", "rejected", call.line_error(op))
                 parsed = None
             else:
                 parsed = _parsed(op)
