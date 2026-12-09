@@ -74,4 +74,8 @@ file:./tickets/done/1050_ticket.md:# Ticket 1050: Settings file needs PyYAML; dr
 file:./tickets/done/1050_ticket_result.md:# Ticket 1050 Result
 file:./tickets/done/1060_ticket.md:# Ticket 1060: Paper on the lynx_blocks method (LaTeX, PDF)
 file:./tickets/done/1060_ticket_result.md:# Ticket 1060 Result
+file:./tickets/done/1070_ticket.md:# Ticket 1070: Cleanup notices outside tool results
+file:./tickets/done/1070_ticket_result.md:# Ticket 1070 Result
+file:./tickets/done/1080_ticket.md:# Ticket 1080: Make context_ops reachable through every door: tool-search bridge and system prompt
+file:./tickets/done/1080_ticket_result.md:# Ticket 1080 Result
 
