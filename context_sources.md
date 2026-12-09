@@ -6,6 +6,12 @@ file:./MEMORIES.md:# Project Memory - Important Cross-Cutting Notes
 file:./README.md:# Lynx Blocks: persistent context trees for Hermes agents
 file:./context.py:Script for printing context of the project for AI coding agents
 folder:./docs:# Purpose of docs/
+folder:./docs/figures:# SVG figures explaining the lynx_blocks method
+file:./docs/figures/README.md:# Figures of the lynx_blocks method
+file:./docs/figures/fig1_block_tree.svg:Figure 1: the persistent append-only block tree and how select_context renders one request from its frontier
+file:./docs/figures/fig2_four_ops.svg:Figure 2: the context_ops ops FLD, LOD, DRP, SUM as before/after pictures of blocks, plus the read-only search op SRC
+file:./docs/figures/fig3_fill_thresholds.svg:Figure 3: fill-level axis with the cleanup line (50 %), the notice levels per notice_step, the emergency line (90 %) and the emergency target (50 %)
+file:./docs/figures/fig4_request_flow.svg:Figure 4: request flow in Hermes with lynx_blocks: turn assembly, select_context, provider call, tool calls, context_ops, block store, tool loop with the trailing cleanup request
 folder:./docs/paper:# Purpose of docs/paper/
 file:./docs/paper/lynx_blocks.pdf:
 file:./docs/paper/lynx_blocks.tex:LaTeX source of the lynx_blocks paper (the method implemented in tickets 1000-1050); built to lynx_blocks.pdf with latexmk -pdf
@@ -28,6 +34,7 @@ file:./hermes_plugin/lynx_blocks/plugin.yaml:
 file:./hermes_plugin/lynx_blocks/report.py:Measurement report of one lynx_blocks session (ticket 1018): fill level, ops per cleanup, cache per API call, first changed block, knowledge tree size and the tree itself
 file:./hermes_plugin/lynx_blocks/review_notes_hermes.md:# Review notes: `message_blocks.py`
 file:./hermes_plugin/lynx_blocks/schema_widen.py:Schema-only migration of an older lynx_blocks database: widens the CHECK constraints so block kind abstract and edge kind abstract_of are accepted, no row is touched
+file:./hermes_plugin/lynx_blocks/search.py:SRC op (ticket 1110): safe FTS5 query building, AND/OR fallback, ranking with an exact-match tier, forget-wins exclusion, hit lines with summary and snippet
 file:./hermes_plugin/lynx_blocks/settings.py:Central defaults, safe YAML loading, validation, environment precedence, and mtime-based reload for lynx_blocks settings
 file:./hermes_plugin/lynx_blocks/summariser.py:The real SUM summariser: prompt, call through ctx.llm.complete with timeout, usage row; failure raises so the op is rejected
 folder:./hermes_plugin/lynx_blocks/tests:# pytest tests for the pure-logic modules of lynx_blocks (no Hermes imports, temporary LYNX_BLOCKS_DB)
@@ -42,7 +49,7 @@ file:./hermes_plugin/lynx_blocks/tests/test_compaction_engine.py:Engine-level te
 file:./hermes_plugin/lynx_blocks/tests/test_compaction_hermes.py:End-to-end tests of the compaction paths against the real Hermes AIAgent (dev worktree): engine preflight commit, overflow recovery, gateway hygiene, compression.enabled false, built-in ContextCompressor never used, rendering unchanged after a durable commit
 file:./hermes_plugin/lynx_blocks/tests/test_context_ops_tool.py:End-to-end tests of run_context_ops on a fake conversation: FLD LOD DRP SUM with a fake summariser, protection, split pairs, typo and unknown IDs, LOD content once, fill level, op log
 file:./hermes_plugin/lynx_blocks/tests/test_emergency_engine.py:Engine and hook level tests of ticket 1024 (need Hermes): compress() and select_context emergency folds as summaries with usage rows and fallback, settings of the emergency section, re-read hint in transform_tool_result, LOD advice in tool description and notice
-file:./hermes_plugin/lynx_blocks/tests/test_emergency_summaries.py:Tests of ticket 1024 (pure): headlines of leaves, emergency folds as summary nodes with headline-stub fallback, chunking and time budget, task kept, in-loop fold, DRP of stubs lists hidden headlines, re-read hint
+file:./hermes_plugin/lynx_blocks/tests/test_emergency_summaries.py:Tests of ticket 1024 (pure): headlines of leaves, emergency folds as summary nodes with headline-stub fallback, chunking and time budget, task kept, in-loop fold, DRP leaves no trace, re-read hint
 file:./hermes_plugin/lynx_blocks/tests/test_engine.py:Engine tests that import Hermes (run with the Hermes test environment): select_context through the host call site, context_ops end to end on a scripted provider, clone sees folds, usage rows, real user helper
 file:./hermes_plugin/lynx_blocks/tests/test_id_style.py:Tests of ticket 1023: block ID rendering styles (prefix, suffix, tools_only), echo stripping at both ends, tool description per style, final-reply hook, addressing assistant blocks without their own ID
 file:./hermes_plugin/lynx_blocks/tests/test_message_blocks.py:Tests of message_blocks: leaf registration by message_uid, deterministic request rendering, fold stubs, replay data, role structure, fail-open cases, protection sets
@@ -50,7 +57,9 @@ file:./hermes_plugin/lynx_blocks/tests/test_notices.py:Pure tests of ticket 1017
 file:./hermes_plugin/lynx_blocks/tests/test_notices_hermes.py:Tests of ticket 1017 that import Hermes: notice through the real pre_llm_call collector, in-loop notice as request-only last message of select_context (ticket 1070), engine re-arm and SUM through a fake ctx.llm, register(ctx) wiring
 file:./hermes_plugin/lynx_blocks/tests/test_ops_parser.py:Tests of ops_parser: every op, ids lists ranges, aliases, rejected lines per rule, limits, fuzz never raises
 file:./hermes_plugin/lynx_blocks/tests/test_report.py:Test of report.py (ticket 1018): the report of a small session in a temp store shows fill, cache, ops, tree and a successful walk check
+file:./hermes_plugin/lynx_blocks/tests/test_search.py:Tests of SRC (ticket 1110): FTS5 index on write and backfill, AND/OR fallback, invalid syntax, ranking, forget-wins, in-context marking, LOD of hits across sessions, ops log, settings
 file:./hermes_plugin/lynx_blocks/tests/test_settings.py:Tests for lynx_blocks settings precedence, YAML loading, validation, file reload, and database path independence
+file:./hermes_plugin/lynx_blocks/tests/test_suggestions.py:Tests of ticket 1100: rejected FLD/DRP/SUM ops name a replacement line that is accepted when sent next
 file:./hermes_plugin/lynx_blocks/tests/test_summariser_extra.py:Supplemental tests of SUM message assembly and prompt constraints
 file:./hermes_plugin/lynx_blocks/tests/test_test_setup.py:Checks the pytest setup itself: tests get a temporary LYNX_BLOCKS_DB, never the machine-wide database
 file:./hermes_plugin/lynx_blocks/tests/test_tool_loop_hermes.py:Ticket 1022 end to end against the real Hermes AIAgent: a scripted long single turn (many tool calls, nobody calls context_ops) grows past the cleanup and emergency lines; notices per step, emergency folds inside the loop, fill back below the target; and the Hermes attempt cap that was the root cause

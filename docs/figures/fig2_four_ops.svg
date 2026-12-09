@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- @file_purpose Figure 2: the context_ops ops FLD, LOD, DRP, SUM as before/after pictures of blocks, plus the read-only search op SRC
+     @keywords lynx_blocks context_ops FLD LOD DRP SUM SRC stub summary loaded dropped before after frontier full-text search
+     Hand-written SVG 1.1; no external fonts/images; sans-serif; grayscale-safe. -->
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 980 664" font-family="sans-serif">
+  <rect x="0" y="0" width="980" height="664" fill="#ffffff"/>
+  <text x="20" y="28" font-size="17" font-weight="bold" fill="#111">2 · The operations of context_ops — before / after</text>
+
+  <!-- FLD panel -->
+  <rect x="16" y="44" width="462" height="232" fill="#fafafa" stroke="#bbb"/>
+  <text x="28" y="66" font-size="13" font-weight="bold" fill="#111">FLD &lt;ids&gt; &lt;stub&gt; — fold blocks into a stub</text>
+  <text x="28" y="88" font-size="10.5" fill="#444">before</text>
+  <rect x="28" y="96" width="110" height="26" rx="3" fill="#eee" stroke="#555"/><text x="83" y="113" font-size="10" text-anchor="middle">B-3 asst (call)</text>
+  <rect x="146" y="96" width="160" height="26" rx="3" fill="#eee" stroke="#555"/><text x="226" y="113" font-size="10" text-anchor="middle">B-4 tool result, 32k chars</text>
+  <line x1="28" y1="136" x2="466" y2="136" stroke="#ccc"/>
+  <text x="28" y="154" font-size="10.5" fill="#444">after</text>
+  <rect x="28" y="160" width="278" height="40" rx="3" fill="#ddd" stroke="#333" stroke-width="1.5"/>
+  <text x="38" y="177" font-size="10" font-weight="bold">[B-8 = FLD B-3..B-4]</text>
+  <text x="38" y="192" font-size="9.5" fill="#333">short stub text, written by the model</text>
+  <text x="28" y="222" font-size="10" fill="#333">B-3 and B-4 stay stored (state folded); LOD B-8 brings them back.</text>
+  <text x="28" y="238" font-size="10" fill="#333">A tool call and its result are folded together or not at all.</text>
+  <text x="28" y="254" font-size="10" fill="#333">Stub: about 500 characters, hard limit 1500.</text>
+
+  <!-- LOD panel -->
+  <rect x="502" y="44" width="462" height="232" fill="#fafafa" stroke="#bbb"/>
+  <text x="514" y="66" font-size="13" font-weight="bold" fill="#111">LOD &lt;ids&gt; — load folded content back</text>
+  <text x="514" y="88" font-size="10.5" fill="#444">before</text>
+  <rect x="514" y="96" width="150" height="26" rx="3" fill="#ddd" stroke="#333" stroke-width="1.5"/><text x="589" y="113" font-size="10" text-anchor="middle">[B-8 = FLD B-3..B-4] stub</text>
+  <line x1="514" y1="136" x2="952" y2="136" stroke="#ccc"/>
+  <text x="514" y="154" font-size="10.5" fill="#444">after</text>
+  <rect x="514" y="160" width="150" height="26" rx="3" fill="#ddd" stroke="#333" stroke-width="1.5"/><text x="589" y="177" font-size="10" text-anchor="middle">[B-8 = FLD B-3..B-4] stub</text>
+  <rect x="676" y="160" width="276" height="40" rx="3" fill="#e8eef5" stroke="#1d3557" stroke-width="1.5"/>
+  <text x="686" y="177" font-size="10" font-weight="bold">context_ops result (new block B-11, loaded)</text>
+  <text x="686" y="192" font-size="9.5" fill="#333">[LOD B-3] … [LOD B-4] … full original text</text>
+  <text x="514" y="218" font-size="10" fill="#333">LOD of a stub loads its sources, one level; the stub stays.</text>
+  <text x="514" y="233" font-size="10" fill="#333">Part of a big block: B-x:&lt;from&gt;-&lt;to&gt; (lines). Lines already in the</text>
+  <text x="514" y="248" font-size="10" fill="#333">context are skipped; replace=&lt;ids&gt; drops the old copy.</text>
+  <text x="514" y="263" font-size="10" fill="#333">Only limit: the room left before the cleanup line.</text>
+
+  <!-- DRP panel -->
+  <rect x="16" y="290" width="462" height="232" fill="#fafafa" stroke="#bbb"/>
+  <text x="28" y="312" font-size="13" font-weight="bold" fill="#111">DRP &lt;ids&gt; [u=&lt;user ID&gt;] — drop from the context</text>
+  <text x="28" y="334" font-size="10.5" fill="#444">before</text>
+  <rect x="28" y="342" width="150" height="26" rx="3" fill="#ddd" stroke="#333" stroke-width="1.5"/><text x="103" y="359" font-size="10" text-anchor="middle">[B-8 = FLD B-3..B-4] stub</text>
+  <rect x="186" y="342" width="80" height="26" rx="3" fill="#eee" stroke="#555"/><text x="226" y="359" font-size="10" text-anchor="middle">B-9 user</text>
+  <line x1="28" y1="382" x2="466" y2="382" stroke="#ccc"/>
+  <text x="28" y="400" font-size="10.5" fill="#444">after</text>
+  <rect x="28" y="406" width="150" height="26" rx="3" fill="none" stroke="#999" stroke-dasharray="4 3"/><text x="103" y="423" font-size="10" text-anchor="middle" fill="#777">nothing left of B-8</text>
+  <rect x="186" y="406" width="80" height="26" rx="3" fill="#eee" stroke="#555"/><text x="226" y="423" font-size="10" text-anchor="middle">B-9 user</text>
+  <text x="28" y="456" font-size="10" fill="#333">Result line: “dropped B-8 (loadable by ID, findable with SRC)”.</text>
+  <text x="28" y="472" font-size="10" fill="#333">No trace stays in the context; in the store the block is only marked</text>
+  <text x="28" y="488" font-size="10" fill="#333">dropped. u= only records which real user asked for the drop.</text>
+  <text x="28" y="504" font-size="10" fill="#333">A tool call and its result are dropped together.</text>
+
+  <!-- SUM panel -->
+  <rect x="502" y="290" width="462" height="232" fill="#fafafa" stroke="#bbb"/>
+  <text x="514" y="312" font-size="13" font-weight="bold" fill="#111">SUM [c=&lt;ids&gt;] r=&lt;ids&gt; [focus] — summarise</text>
+  <text x="514" y="334" font-size="10.5" fill="#444">before</text>
+  <rect x="514" y="342" width="110" height="26" rx="3" fill="#ddd" stroke="#333" stroke-width="1.5"/><text x="569" y="359" font-size="10" text-anchor="middle">B-7 FLD stub</text>
+  <rect x="632" y="342" width="110" height="26" rx="3" fill="#ddd" stroke="#333" stroke-width="1.5"/><text x="687" y="359" font-size="10" text-anchor="middle">B-8 FLD stub</text>
+  <line x1="514" y1="382" x2="952" y2="382" stroke="#ccc"/>
+  <text x="514" y="400" font-size="10.5" fill="#444">after</text>
+  <rect x="514" y="406" width="300" height="40" rx="3" fill="#cfd8e3" stroke="#1d3557" stroke-width="1.5"/>
+  <text x="524" y="423" font-size="10" font-weight="bold">[B-9] summary text … [sources: B-7, B-8]</text>
+  <text x="524" y="438" font-size="9.5" fill="#333">written by the SUM model; replaces the r= blocks</text>
+  <text x="514" y="468" font-size="10" fill="#333">c= blocks are read-only background and stay in the context.</text>
+  <text x="514" y="484" font-size="10" fill="#333">The summary must be shorter than its sources, else the op is rejected.</text>
+  <text x="514" y="500" font-size="10" fill="#333">Sources stay stored (state summarized) and loadable.</text>
+
+  <!-- SRC strip -->
+  <rect x="16" y="536" width="948" height="112" fill="#fafafa" stroke="#bbb"/>
+  <text x="28" y="558" font-size="13" font-weight="bold" fill="#111">SRC [s=here] &lt;words&gt; — full-text search over all stored blocks (read-only)</text>
+  <rect x="28" y="570" width="540" height="66" rx="3" fill="#ffffff" stroke="#555"/>
+  <text x="38" y="587" font-size="9.5" font-weight="bold" fill="#111">SRC "cleanup line" (all sessions): 2 hits</text>
+  <text x="38" y="603" font-size="9.5" fill="#333">B-4  leaf/folded  32.0k chars  here 2026-12-09  &lt;summary&gt; | match: …  (LOD B-4 to load)</text>
+  <text x="38" y="619" font-size="9.5" fill="#333">B-9  summary/visible  210 chars  here 2026-12-09  &lt;summary&gt; | match: …  (in context)</text>
+  <text x="38" y="631" font-size="8.5" fill="#666">(schematic result lines)</text>
+  <g font-size="10" fill="#333">
+    <text x="584" y="584">Finds folded and dropped blocks too; s=here limits the</text>
+    <text x="584" y="600">search to this session.</text>
+    <text x="584" y="616">Changes nothing in the tree or the context. Each hit gives</text>
+    <text x="584" y="632">ID, summary and how to load it (LOD B-x).</text>
+  </g>
+</svg>
