@@ -54,9 +54,11 @@ def tool_description(style="prefix"):
         "LOD <ids>  load back what a stub or summary stands for (arrives in this tool result); only the room before the cleanup line "
         "limits it. Part of a big block: B-x:<from>-<to> or B-x:<from>- (lines, 1-based); lines already in your context are skipped; "
         "replace=<ids> drops the old copy (call and result). To see folded content again use LOD, do not re-read the file\n"
-        "DRP <ids>  drop what is no longer needed (for a stub the result lists what it hid); u=<real user ID> is optional. With u=, dropped blocks cannot be loaded/searched. "
+        "DRP <ids>  drop what is no longer needed; nothing of it stays in the context, but it stays loadable by ID and findable with SRC. "
+        "To keep only a result: write it first (your reply or a FLD stub), then DRP the rest. u=<real user ID> is optional (records who asked). "
         "FLD keeps a stub; DRP does not.\n"
         "SUM [c=<ids>] r=<ids> [focus]  a summary replaces the r blocks (c = read-only background)\n"
+        "SRC [s=here] <words>  search all stored blocks, also folded and dropped (s=here: this session); load a hit with LOD\n"
         "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
         "Keep a stub or focus within about 500 characters (hard limit 1500). "
         "A tool call and its result are always handled together. Protection: system prompt; current/previous N real users "
@@ -107,6 +109,8 @@ class EngineConfig:
       message is not folded by the emergency ladder);
     * ``abstract_*`` (ticket 1025, file section ``abstract``): ``enabled`` (background abstracts of large leaves), ``min_chars``
       (leaves above this size get one), ``model`` / ``provider``, ``timeout`` seconds, ``max_tokens``, ``parallel`` calls at once;
+    * ``search_*`` (ticket 1110, file section ``search``): ``max_hits`` (``LYNX_BLOCKS_SEARCH_MAX_HITS``, default 10) hits of one
+      ``SRC`` and ``summary_chars`` (``LYNX_BLOCKS_SEARCH_SUMMARY_CHARS``, default 300) characters of the summary of a hit;
     * ``id_style`` (``LYNX_BLOCKS_ID_STYLE``, default ``prefix``; ticket 1023): where the block ID is rendered, ``prefix`` (start of
       every message), ``suffix`` (line ``\u27e6B-x\u27e7`` after every message) or ``tools_only`` (no ID on assistant messages);
     * ``sum_stub``: use the built-in :func:`stub_summariser` instead of the model call (``LYNX_BLOCKS_SUM_STUB=1``; development);
@@ -145,6 +149,8 @@ class EngineConfig:
     abstract_max_tokens: int = DEFAULTS["abstract"]["max_tokens"]
     abstract_parallel: int = DEFAULTS["abstract"]["parallel"]
     abstract_max_chars: int = DEFAULTS["abstract"]["max_chars"]
+    search_max_hits: int = DEFAULTS["search"]["max_hits"]
+    search_summary_chars: int = DEFAULTS["search"]["summary_chars"]
     db: Optional[str] = None
     limits: OpsLimits = field(default_factory=OpsLimits)
     _settings_loader: Optional[SettingsLoader] = field(default=None, repr=False, compare=False)
@@ -188,6 +194,8 @@ class EngineConfig:
         self.abstract_max_tokens = values["abstract"]["max_tokens"]
         self.abstract_parallel = values["abstract"]["parallel"]
         self.abstract_max_chars = values["abstract"]["max_chars"]
+        self.search_max_hits = values["search"]["max_hits"]
+        self.search_summary_chars = values["search"]["summary_chars"]
         self.db = values["db"]
         self.limits = OpsLimits(**values["ops"])
         return True
@@ -246,7 +254,8 @@ def run_context_ops(store, session, args, messages, *, config, is_real_user_msg,
                         is_real_user=real_users, summariser=summariser, max_ids=config.limits.max_ids,
                         room_chars=_room_chars(config, context_length, before),
                         loaded_to_frontier=False, complete_pairs=config.id_style == "tools_only",
-                        chars_per_token=config.chars_per_token)
+                        chars_per_token=config.chars_per_token, search_max_hits=config.search_max_hits,
+                        search_summary_chars=config.search_summary_chars)
     applied = sum(1 for r in results if r.status == "applied")
     lines = ["context_ops: %d applied, %d rejected" % (applied, len(results) - applied)]
     loaded = []

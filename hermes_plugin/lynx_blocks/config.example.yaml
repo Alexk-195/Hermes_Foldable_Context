@@ -33,6 +33,9 @@ abstract: # abstracts of large leaves (ticket 1025): written in the background b
   max_tokens: 4000 # maximum abstract tokens, reasoning included; sized for reasoning models (e.g. Inkling 2 Small, mandatory reasoning): the answer budget must fit reasoning plus text, or the model returns no text (ticket 1035). After a no-text failure the next try doubles the budget, capped at 16000 (ticket 1036)
   max_chars: 1500 # hard limit of an abstract in characters (same limit as stub texts); target 1000 stays in the prompt. Longer answers are shortened once by the model, then cut at a sentence or line boundary with " [...]" appended (ticket 1036)
   parallel: 2 # abstract calls at the same time
+search: # SRC, full-text search over the stored blocks (ticket 1110)
+  max_hits: 10 # hits returned per SRC
+  summary_chars: 300 # characters of the summary shown per hit
 ops: # context_ops parser limits
   max_ops: 50 # operations accepted per context_ops call
   max_ids: 200 # IDs or ranges accepted per field

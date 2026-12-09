@@ -19,7 +19,11 @@ Rules, in the order they are checked:
 * LOD (ticket 1020): the only limit is the room before the cleanup line; items may be line ranges ``B-x:<from>-<to>``
   (stored on the ``loaded_from`` edge, shown in the item header); lines that an earlier LOD result still carries in the
   context are not loaded again; ``replace=<ids>`` drops old copies in the same op (DRP rules);
-* DRP drops any unprotected block; optional ``u=`` records a real user's request and prevents later loading.
+* SRC (ticket 1110) searches the stored blocks (:mod:`search`); it only reads: no frontier snapshot, no block state, but an
+  ``ops`` row (query in ``raw``, number of hits in ``reason``). The index backfill of older blocks runs before the transaction;
+* DRP drops any unprotected block and leaves no trace of it in the context: its result only names the dropped IDs (no
+  headlines; ticket 1110 removed the hidden-facts note of ticket 1024). Optional ``u=`` records which real user asked for it,
+  with no other effect; a dropped block stays loadable by its ID.
 
 The caller passes the protection inputs (``protected``: set of block numbers; ``is_real_user``: callable or set)
 and the injected ``summariser(context_texts, replace_texts, focus) -> str``.
@@ -35,12 +39,13 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 try:
-    from . import block_id, headlines
-    from .ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SumOp
+    from . import block_id, headlines, search
+    from .ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SrcOp, SumOp
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import block_id
     import headlines
-    from ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SumOp
+    import search
+    from ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SrcOp, SumOp
 
 
 @dataclass
@@ -130,6 +135,8 @@ class _Call:
         self._tool_leaves = None
         self.loaded_to_frontier = loaded_to_frontier
         self.complete_pairs = complete_pairs
+        self.search_cfg = {"max_hits": 10, "summary_chars": 300}  # set by apply_ops
+        self.src_pending = 0
 
     def take(self, kind):
         """A reserved block number for a new node (reserved before the transaction, one per FLD/SUM/LOD op)."""
@@ -366,14 +373,23 @@ class _Call:
         self.frontier = out
 
     def readable(self, bid):
-        """Block can be shown: exists and not dropped on user request; returns an error text or None."""
+        """Block can be shown: it exists; returns an error text or None. A block dropped with ``u=`` is readable too: ``u=``
+        only records who asked for the drop (decision on ticket 1110)."""
         if self.store.info(bid) is None:
             return "unknown ID"
-        if self.store.authorised_by(bid):
-            return "dropped on user request, not loadable"
         return None
 
     # ---------------------------------------------------------------- ops
+
+    def search(self, op, op_id):
+        """SRC: read only; the hits are the op's ``content`` (they reach the model in the tool result)."""
+        try:
+            text, reason = search.run_search(self.store, self.session, op, self.frontier, pending=self.src_pending,
+                                             max_hits=self.search_cfg["max_hits"],
+                                             summary_chars=self.search_cfg["summary_chars"])
+        except search.SearchError as exc:
+            raise _Reject(str(exc)) from None
+        return None, text, reason
 
     def fold(self, op, op_id):
         try:
@@ -470,25 +486,8 @@ class _Call:
             if op.u is not None:
                 self.tx.add_edge(b, op.u, "authorised_by", 0, op_id)
         self.replace_in_frontier(ids, None)
-        return None, None, self.hidden_note(ids, op.u is not None)
-
-    HIDDEN_LISTED = 12  # headlines listed per dropped stub
-
-    def hidden_note(self, ids, authorised):
-        """What a DRP of stubs hides (ticket 1024): per dropped inner node the headlines of its children, so the model sees
-        which facts it drops with it. ``""`` when no dropped block is an inner node."""
-        notes = []
-        for b in ids:
-            kids = self.store.children(b)
-            if not kids:
-                continue
-            shown = headlines.list_headlines(self.store, kids)
-            lines = ["%s: %s" % (_name(k), h) for k, h in shown[:self.HIDDEN_LISTED]]
-            more = len(shown) - len(lines)
-            way = "not loadable (u=)" if authorised else "still loadable with LOD %s" % _name(b)
-            notes.append("%s was a stub of %d blocks and hid: %s%s; %s" % (
-                _name(b), len(kids), " | ".join(lines), " | ... and %d more" % more if more > 0 else "", way))
-        return "; ".join(notes)
+        names = _names(ids)
+        return None, None, "dropped %s (loadable by ID, findable with SRC)" % (names if len(ids) <= 12 else "%d blocks" % len(ids))
 
     # ---------------------------------------------------------------- LOD
 
@@ -691,12 +690,15 @@ def _parsed(op):
             d[key] = [block_id.format_item(i) for i in getattr(op, key)]
     if getattr(op, "u", None) is not None:
         d["u"] = _name(op.u)
+    if isinstance(op, SrcOp):
+        d["here"] = op.here  # the query stays in ops.raw
     return d
 
 
 def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=(), is_real_user=None,
               summariser=None, max_ids=DEFAULT_LIMITS.max_ids,
-              room_chars=None, loaded_to_frontier=True, complete_pairs=False, chars_per_token=4):
+              room_chars=None, loaded_to_frontier=True, complete_pairs=False, chars_per_token=4,
+              search_max_hits=10, search_summary_chars=300, index_budget=3.0):
     """Apply parsed ops (output of ``ops_parser.parse_ops``, :class:`LineError` entries included) in order, in one
     transaction; returns one :class:`OpResult` per entry. Every entry is logged in ``ops``.
 
@@ -708,7 +710,8 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
     False it is only recorded (file, ``loaded_from`` edges, ``OpResult.content``) and the caller delivers the text itself
     (ticket 1015: the ``context_ops`` tool result row carries the content and is the leaf). ``complete_pairs`` (ticket 1023, id style
     ``tools_only``: the call has no ID the model sees): a tool call and its result are removed together when only one is named. ``chars_per_token``:
-    estimate for the token count in the size an applied LOD reports (ticket 1032). An exception (storage problem)
+    estimate for the token count in the size an applied LOD reports (ticket 1032). ``search_max_hits`` / ``search_summary_chars``:
+    limits of a SRC result (ticket 1110); ``index_budget``: seconds a SRC call may spend indexing older blocks first. An exception (storage problem)
     rolls the whole call back.
     """
     results = []
@@ -718,6 +721,10 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
     numbers = [n for n, _ in store.reserve(session, [(k, None, None, None) for k in wanted])] if wanted else []
     pool = {k: [n for n, w in zip(numbers, wanted) if w == k] for k in kinds.values()}
     presums = {}
+    src_pending = 0
+    if any(isinstance(o, SrcOp) for o in ops):  # before the transaction: no write lock while old blocks are indexed
+        store.index_pending(index_budget)
+        src_pending = store.unindexed_count()
     if summariser is not None:  # summariser calls run before the transaction: no write lock while the LLM works
         start = _Call(store, None, session, store.frontier(session), protected, is_real_user, summariser, max_ids,
                       room_chars, pool, chars_per_token=chars_per_token)
@@ -729,6 +736,8 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
     with store.transaction(numbers) as tx:
         call = _Call(store, tx, session, store.frontier(session), protected, is_real_user, summariser, max_ids,
                      room_chars, pool, presums, loaded_to_frontier, complete_pairs, chars_per_token)
+        call.search_cfg = {"max_hits": search_max_hits, "summary_chars": search_summary_chars}
+        call.src_pending = src_pending
         fill = store._fill(call.frontier)
         for op in ops:
             op_id = tx.next_op_id()
@@ -740,15 +749,17 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
                 parsed = _parsed(op)
                 res = OpResult(op.line_no, op.raw, op.code, "applied")
                 call.last_loaded = None
-                handler = {"FLD": call.fold, "LOD": call.load, "DRP": call.drop, "SUM": call.summarize}[op.code]
+                handler = {"FLD": call.fold, "LOD": call.load, "DRP": call.drop, "SUM": call.summarize,
+                           "SRC": call.search}[op.code]
                 try:
                     res.new_block, res.content, res.reason = handler(op, op_id)
                     if call.last_loaded is not None:
                         res.loaded_chars = call.last_loaded["parsed"]
                         res.loaded_text = call.last_loaded["text"]
                         parsed["loaded_chars"] = res.loaded_chars
-                    tx.set_frontier(session, op_id, call.frontier)
-                    fill = store._fill(call.frontier)
+                    if op.code != "SRC":  # SRC leaves the frontier alone: no new snapshot
+                        tx.set_frontier(session, op_id, call.frontier)
+                        fill = store._fill(call.frontier)
                 except _Reject as exc:
                     res.status, res.reason = "rejected", str(exc)
             res.op_id, res.fill_before, res.fill_after = op_id, before, fill

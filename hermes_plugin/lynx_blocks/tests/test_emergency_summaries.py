@@ -1,4 +1,4 @@
-# @file_purpose Tests of ticket 1024 (pure): headlines of leaves, emergency folds as summary nodes with headline-stub fallback, chunking and time budget, task kept, in-loop fold, DRP of stubs lists hidden headlines, re-read hint
+# @file_purpose Tests of ticket 1024 (pure): headlines of leaves, emergency folds as summary nodes with headline-stub fallback, chunking and time budget, task kept, in-loop fold, DRP leaves no trace, re-read hint
 # @keywords test_emergency_summaries headlines headline_stub Summaries summariser failing timeout budget chunk keep_task fold_for_request DRP hidden reread_hint folded_reads emergency_compress summary edges sources 5 percent
 import json
 import threading
@@ -291,42 +291,53 @@ def test_fold_for_request_waits_at_most_the_loop_budget_for_summaries(store):
 
 # ------------------------------------------------------------------------------------------------ DRP and re-read hint
 
-def test_drp_of_a_group_stub_lists_the_headlines_of_what_it_hides(store):
-    c = Conv()
-    c.user("go")
-    c.call("read_file", {"path": "README.md"}, result="# Lynx Blocks\nintro\n")
-    c.call("read_file", {"path": "CONTRIBUTING.md"}, result="# Contributing\nrules\n")
-    c.call("terminal", {"command": "git log"}, result="commit abc\n")
-    ids = register(store, c)
-    [fld] = apply_ops(store, S, parse_ops("FLD %s..%s read the docs" % (block_id.encode(ids[1]), block_id.encode(ids[6]))))
-    [res] = apply_ops(store, S, parse_ops("DRP %s" % block_id.encode(fld.new_block)))
-    assert res.status == "applied"
-    assert "was a stub of 6 blocks and hid" in res.reason
-    for part in ("read_file README.md: # Lynx Blocks", "read_file CONTRIBUTING.md: # Contributing", "terminal git log: commit abc"):
-        assert part in res.reason
-    assert "still loadable with LOD %s" % block_id.encode(fld.new_block) in res.reason
+def _no_trace(store, res, fld, words):
+    """The result names the dropped ID only; no text or headline of the dropped blocks, nowhere in the next context."""
+    assert res.status == "applied" and res.reason.startswith("dropped %s" % block_id.encode(fld.new_block))
+    assert "findable with SRC" in res.reason
+    texts = " ".join(r.text for r in store.render(S))
+    for word in words:
+        assert word not in res.reason and word not in texts, word
+    assert block_id.encode(fld.new_block) not in texts  # no placeholder for the dropped block
+    assert store.fill_chars(S) == sum(len(r.text) for r in store.render(S))
+    assert word not in store.op_log(S)[-1]["reason"]
 
 
-def test_drp_with_u_says_the_hidden_blocks_cannot_be_loaded(store):
+def _docs_session(store):
     c = Conv()
     c.user("go")
     c.call("read_file", {"path": "README.md"}, result="# Lynx Blocks\nintro\n")
     c.call("read_file", {"path": "NOTES.md"}, result="# Notes\nx\n")
-    c.user("please forget the docs")
+    c.user("please forget it")
     ids = register(store, c)
-    [fld] = apply_ops(store, S, parse_ops("FLD %s..%s docs" % (block_id.encode(ids[1]), block_id.encode(ids[4]))))
+    [fld] = apply_ops(store, S, parse_ops("FLD %s..%s read the docs" % (block_id.encode(ids[1]), block_id.encode(ids[4]))))
+    return ids, fld
+
+
+WORDS = ("NOTES.md", "README.md", "Lynx Blocks", "read the docs", "was a stub", "hid:")
+
+
+def test_drp_of_a_stub_leaves_no_trace_in_result_or_context(store):
+    ids, fld = _docs_session(store)
+    [res] = apply_ops(store, S, parse_ops("DRP %s" % block_id.encode(fld.new_block)))
+    _no_trace(store, res, fld, WORDS)
+
+
+def test_drp_with_u_leaves_no_trace_in_result_or_context(store):
+    ids, fld = _docs_session(store)
     [res] = apply_ops(store, S, parse_ops("DRP %s u=%s" % (block_id.encode(fld.new_block), block_id.encode(ids[5]))),
                       is_real_user={ids[5]})
-    assert res.status == "applied" and "not loadable (u=)" in res.reason and "read_file NOTES.md" in res.reason
+    _no_trace(store, res, fld, WORDS)
 
 
-def test_drp_of_a_leaf_has_no_hidden_note(store):
+def test_drp_of_leaves_names_only_the_ids(store):
     c = Conv()
     c.user("go")
-    c.call("terminal", {"command": "ls"}, result="a\n")
+    c.call("terminal", {"command": "ls"}, result="a-secret-listing\n")
     ids = register(store, c)
     [res] = apply_ops(store, S, parse_ops("DRP %s,%s" % (block_id.encode(ids[1]), block_id.encode(ids[2]))))
-    assert res.status == "applied" and res.reason == ""
+    assert res.status == "applied" and "dropped" in res.reason and "a-secret-listing" not in res.reason
+    assert "a-secret-listing" not in " ".join(r.text for r in store.render(S))
 
 
 def test_reread_hint_names_the_file_and_the_stub_only_for_folded_reads(store):

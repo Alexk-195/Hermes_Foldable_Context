@@ -324,8 +324,7 @@ def test_drop_original_is_free_or_forgets_with_real_user_block(store):
     r, = ok(store, "DRP %s u=%s" % (E(a2), E(u1)), is_real_user=lambda b: b == u1)
     assert store.info(a2)["state"] == "dropped" and store.authorised_by(a2) == u1
     assert store.block_path(a2).read_text() == "ok"  # file stays
-    rej(store, "LOD %s" % E(a2), "dropped on user request")  # not loadable any more
-    rej(store, "SUM c=%s r=%s" % (E(a2), E(u1)), "dropped on user request", summariser=shorten)
+    assert "ok" in ok(store, "LOD %s" % E(a2))[0].content  # u= is only a record: still loadable (ticket 1110)
     rej(store, "DRP %s" % E(a2), "not in the current context (dropped on request of %s)" % E(u1))
 
 

@@ -154,6 +154,15 @@ NOTICE_COLUMNS = (("step", "INTEGER"),)
 # ``line_total`` is the block's line count at that time. Indexed by target for the "already in the context" check.
 EDGE_COLUMNS = (("line_from", "INTEGER"), ("line_to", "INTEGER"), ("line_total", "INTEGER"))
 EDGES_TO_INDEX = "CREATE INDEX IF NOT EXISTS edges_to ON edges (to_block, kind)"
+# full-text index (ticket 1110): contentless FTS5 table, rowid = block number, text read from the block files. It is
+# no member of TABLES (no append-only trigger: it is a derived index, rebuildable from the files) and is filled when a
+# block is written and, for older blocks, lazily by :meth:`Store.index_pending`.
+FTS_TABLE = "blocks_fts"
+FTS_TOKENIZER = "porter unicode61 remove_diacritics 2"
+FTS_CREATE = ("CREATE VIRTUAL TABLE IF NOT EXISTS %s USING fts5(text, content='', tokenize='%s')"
+              % (FTS_TABLE, FTS_TOKENIZER))
+FTS_KINDS = ("leaf", "fold", "summary", "abstract")  # kinds whose text is indexed (not ``loaded`` copies)
+INDEX_BATCH_CHARS = 400000  # text indexed per write transaction of the backfill (keeps the write lock short)
 TABLES = ("blocks", "block_files", "block_state", "edges", "frontier", "ops", "usage", "commits", "notices")
 TRIGGERS = "".join(
     "CREATE TRIGGER IF NOT EXISTS %s_no_%s BEFORE %s ON %s BEGIN SELECT RAISE(ABORT, 'lynx_blocks: append-only'); END;\n"
@@ -260,6 +269,7 @@ class _Tx:
         self.conn.execute("INSERT INTO block_files (block_id, size, content_hash, op_id) VALUES (?,?,?,?)",
                           (bid, len(content), hashlib.sha256(data).hexdigest(), op_id))
         self.set_state(bid, "visible", None, op_id)
+        self.store.index_text(bid, content)
         return bid
 
     def set_state(self, bid, state, node, op_id):
@@ -294,6 +304,8 @@ class Store:
         self.conn.execute("PRAGMA synchronous = NORMAL")
         self._content = {}  # block id -> content (files are immutable)
         self._rendered = {}  # (block id, label) -> text (edges are immutable)
+        self.fts = True  # False when this SQLite has no FTS5: SRC then reports that search is unavailable
+        self._unindexable = set()  # block numbers whose file could not be read (not retried by the backfill)
         self._init_schema()
         if migrate:
             self._migrate_block_files(legacy_dir)
@@ -318,6 +330,11 @@ class Store:
             for name, decl in NOTICE_COLUMNS:
                 if name not in have:
                     self.conn.execute("ALTER TABLE notices ADD COLUMN %s %s" % (name, decl))
+            try:  # ticket 1110: additive and idempotent; the index is filled lazily, never here
+                self.conn.execute(FTS_CREATE)
+            except sqlite3.OperationalError as exc:
+                self.fts = False
+                log.warning("full-text search (SRC) unavailable: %s", exc)
 
     def _migrate_block_files(self, legacy_dir):
         """Copy this database's block files from the shared legacy ``blocks/`` folder into the per-database
@@ -425,6 +442,65 @@ class Store:
         broken += [r[0] for r in self.conn.execute("SELECT block_id FROM block_files")
                    if not self.block_path(r[0]).exists()]
         return sorted(broken)
+
+    # ------------------------------------------------------------------ full-text index (ticket 1110)
+
+    def index_text(self, bid, text):
+        """Add block ``bid`` (kinds in ``FTS_KINDS``) to the full-text index with ``text``; no-op if it is indexed
+        already, of another kind, or FTS5 is missing. Called inside the write transaction that writes the block; a failure
+        is logged and never fails the write (the backfill indexes the block later)."""
+        if not self.fts:
+            return
+        try:
+            row = self.conn.execute("SELECT kind FROM blocks WHERE id = ?", (bid,)).fetchone()
+            if not row or row[0] not in FTS_KINDS:
+                return
+            if self.conn.execute("SELECT 1 FROM %s WHERE rowid = ?" % FTS_TABLE, (bid,)).fetchone():
+                return
+            self.conn.execute("INSERT INTO %s (rowid, text) VALUES (?, ?)" % FTS_TABLE, (bid, text))
+        except sqlite3.Error:
+            log.exception("could not index block %s", bid)
+
+    def _unindexed_sql(self, limit=None):
+        return ("SELECT b.id FROM blocks b JOIN block_files f ON f.block_id = b.id WHERE b.kind IN (%s) "
+                "AND NOT EXISTS (SELECT 1 FROM %s x WHERE x.rowid = b.id) ORDER BY b.id DESC%s"
+                % (",".join("'%s'" % k for k in FTS_KINDS), FTS_TABLE, " LIMIT %d" % limit if limit else ""))
+
+    def unindexed_count(self):
+        """Blocks with a file that are not in the full-text index yet (0 without FTS5); unreadable files are not counted."""
+        if not self.fts:
+            return 0
+        return len([r[0] for r in self.conn.execute(self._unindexed_sql()) if r[0] not in self._unindexable])
+
+    def index_pending(self, budget=3.0):
+        """Index existing blocks that are missing from the full-text index (migration of older databases), newest first,
+        until none is left or ``budget`` seconds are used. Resumable (the index itself is the progress record) and gentle:
+        the files are read outside any transaction and each batch of about ``INDEX_BATCH_CHARS`` characters is one short write
+        transaction. Returns the number of blocks indexed in this call. Must not be called inside a transaction."""
+        if not self.fts:
+            return 0
+        start, done = time.monotonic(), 0
+        while time.monotonic() - start < budget:
+            ids = [r[0] for r in self.conn.execute(self._unindexed_sql(500)) if r[0] not in self._unindexable]
+            batch, chars = [], 0
+            for bid in ids:
+                try:
+                    text = self.content(bid)
+                except (OSError, UnicodeError):
+                    self._unindexable.add(bid)
+                    continue
+                self._content.pop(bid, None)  # do not keep a whole database worth of text in the cache
+                batch.append((bid, text))
+                chars += len(text)
+                if chars >= INDEX_BATCH_CHARS or time.monotonic() - start >= budget:
+                    break
+            if not batch:
+                break
+            with self.transaction():
+                for bid, text in batch:
+                    self.index_text(bid, text)
+            done += len(batch)
+        return done
 
     # ------------------------------------------------------------------ block files
 

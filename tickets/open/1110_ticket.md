@@ -36,16 +36,17 @@ SRC s=here <query>     only this session
 
 ## Rules
 
-- **Forget wins:** never return a block that was dropped with `u=` (a user asked to forget it). This also
-  applies to a fold, summary or abstract built from such a block: either exclude it, or show it without the
-  forgotten text.
-  - The text of a forgotten block must not appear in a snippet.
+- **Dropped on user request (changed by the user):** DRP, also with `u=`, only removes a block from the context, not
+  from the world. SRC therefore also returns blocks that were dropped with `u=`, and their text may appear in
+  snippets. Such a hit is marked `(dropped on user request; LOD B-xxxx to load)`. Second user decision: `u=` is only a
+  record of who asked for the drop, not a load ban: LOD loads a block dropped with `u=` when its ID is known (also
+  SUM `c=` may read it). Third decision (corrected): every DRP, with or without `u=`, leaves no trace in the context (use case: an excessive search fills the context with candidates; drop them all and keep only the result). The headline note of ticket 1024 is removed; the DRP result names only the dropped IDs; `u=` is only a record; the tool schema hints to write the result first (reply or FLD stub), then DRP the rest. The DRP result text, tool schema, notice text and paper say so.
 - **Read-only:** SRC does not change the frontier or any block state. Log it in the `ops` table (code `SRC`,
   the query in `raw`, the number of hits in `reason`) so that `watch_ops.py` shows it.
 - **Cross-session hits:** check whether `LOD` can load a block of another session today.
   - If not, extend `LOD` so that it can. It loads a copy into this session (kind `loaded`, edge `loaded_from`),
     as it does for blocks of this session.
-  - Forget still wins.
+  - A block dropped with `u=` can be loaded too.
 - **Indexing:**
   - Use an FTS5 table in the same database over the text of leaf, fold, summary and abstract blocks. Store the
     block id as rowid; the text itself lives in the block files.
@@ -71,7 +72,7 @@ SRC s=here <query>     only this session
 - Indexing on write and migration of an existing DB.
 - AND and OR fallback, and invalid FTS syntax.
 - Ranking: an exact identifier match ranks first.
-- Forget exclusion, including snippets of folds that contain forgotten blocks.
+- A hit dropped with `u=` is returned, marked, and loadable with LOD.
 - `(in context)` marking, and LOD of a hit (also cross-session) with a round trip.
 - Logging in `ops`, and that the frontier is unchanged.
 - The full run must stay green:

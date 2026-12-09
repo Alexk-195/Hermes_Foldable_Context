@@ -234,17 +234,31 @@ Op & Arguments & Effect \\
 \texttt{LOD} & \texttt{ids [r=ids]} & Load content back. Whole blocks, ranges \texttt{B-a..B-d}, and line
 ranges \texttt{B-x:<from>-<to>} / \texttt{B-x:<from>-}. A range already in the context is not loaded twice;
 \texttt{replace=} (alias \texttt{r=}) drops the old copy in the same op. \\
-\texttt{DRP} & \texttt{ids [u=id]} & Remove blocks from the context. \texttt{u=} marks a block the user asked
-to forget; only then is it no longer loadable. Tool call and result must be handled together. \\
+\texttt{DRP} & \texttt{ids [u=id]} & Remove blocks from the context, e.g. the candidates of a search once its result is written down. \texttt{u=} marks a block the user asked
+to forget; it only records the request. Every drop leaves no trace in the context (the result names the IDs only); a dropped block stays loadable by its ID and findable with \texttt{SRC}. Tool call and result must be handled together. \\
 \texttt{SUM} & \texttt{r=ids [c=ids] [focus]} & Summarise the \texttt{r=} blocks with the SUM model; the
 optional \texttt{c=} blocks are read as background only. The summary replaces the sources on the frontier and
 is appended with the source IDs. \\
+\texttt{SRC} & \texttt{[s=here] words} & Full-text search over the stored blocks (read only). \\
 \bottomrule
 \end{tabular}
-\caption{The four operations of the DSL (tickets 1010, 1013--1017, 1020, 1026). One operation per line;
+\caption{The operations of the DSL (tickets 1010, 1013--1017, 1020, 1026, 1110). One operation per line;
 three-letter codes; IDs only, no paths or content selectors.}
 \label{tab:ops}
 \end{table}
+
+\paragraph{Search (\texttt{SRC}).} Folded, summarised or dropped knowledge stays findable: \texttt{SRC <words>}
+searches an SQLite FTS5 index over the text of all leaf, fold, summary and abstract blocks of the database
+(\texttt{SRC s=here} only the current session). The index is contentless, its rowid is the block number and the
+text stays in the block files; it is filled when a block is written and, for older blocks, lazily by the first
+\texttt{SRC} within a time budget. The tokenizer is \texttt{unicode61 remove\_diacritics 2} with \texttt{porter}, so
+identifiers such as \texttt{fold\_for\_request} are found by their whole name and by their parts. Plain words are
+quoted and joined with AND, with an OR retry that the result announces; an exact literal match ranks before
+the \texttt{bm25} order. The result lists at most ten hits, each with block ID, kind and state, size, session,
+a summary (the abstract, a stub or summary text, or the headline), a match snippet, and whether the hit is
+already in the context or can be loaded with \texttt{LOD}, which also works across sessions. A block dropped on
+user request with \texttt{u=} is still found and loadable, but marked. \texttt{SRC} does not change the
+frontier; it is logged in the \texttt{ops} table.
 
 Rejection messages are exact and actionable; examples observed live (ticket 1018):
 

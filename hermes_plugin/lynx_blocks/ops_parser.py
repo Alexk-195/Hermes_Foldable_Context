@@ -13,6 +13,7 @@ an :class:`block_id.IdRange`, resolved against the context by ticket 1014)::
                                       optional r= (alias replace=) drops the old copies in the same op (ticket 1020)
     DRP <ids> [u=<id>]                drop any unprotected block; optional u identifies the real user who requested it
     SUM [c=<ids>] r=<ids> [<focus>]   summarize; r required, c optional, focus optional free text
+    SRC [s=here] <query>              full-text search over the stored blocks (ticket 1110); s=here = this session only
 
 Long names ``FOLD LOAD DROP SUMMARIZE`` are case-insensitive aliases of the codes (codes are case-insensitive
 too); the parsed op always carries the canonical code. See ``parse_ops`` for every syntax decision.
@@ -33,8 +34,10 @@ except ImportError:  # loaded as a top-level module (tests, loading by file path
     import block_id
     from settings import DEFAULTS
 
-CODES = ("FLD", "LOD", "DRP", "SUM")
-ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SUMMARIZE": "SUM"}
+CODES = ("FLD", "LOD", "DRP", "SUM", "SRC")
+ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SUMMARIZE": "SUM", "SEARCH": "SRC"}
+SRC_MAX_QUERY = 200  # characters of a SRC query (ticket 1110)
+SRC_MAX_LINES = 3  # SRC lines accepted per call
 _FIELD_NAMES = {"c": "c", "context": "c", "r": "r", "replace": "r", "u": "u", "user": "u"}
 _FIELD_RE = re.compile(r"([A-Za-z]+)\s*=\s*")
 _OWN_FIELDS = {"DRP": {"u"}, "LOD": {"r"}}  # fields (after the IDs) per op; SUM is parsed separately
@@ -43,7 +46,9 @@ _USAGE = {
     "LOD": "LOD <ids> [replace=<ids>]",
     "DRP": "DRP <ids> [u=<id>]",
     "SUM": "SUM [c=<ids>] r=<ids> [focus]",
+    "SRC": "SRC [s=here] <query>",
 }
+_SRC_SCOPE = re.compile(r"[sS](?:ession|cope)?\s*=\s*(\S*)\s*")
 
 
 @dataclass(frozen=True)
@@ -116,7 +121,18 @@ class LineError:
     rest: str = ""  # written, and the text after it (stub, or u= field)
 
 
-ParsedOp = Union[FoldOp, LoadOp, DropOp, SumOp]
+@dataclass
+class SrcOp:
+    """``SRC [s=here] <query>`` (ticket 1110): full-text search over the stored blocks; ``here`` limits it to this session."""
+
+    line_no: int
+    raw: str
+    query: str
+    here: bool = False
+    code: str = field(default="SRC", init=False)
+
+
+ParsedOp = Union[FoldOp, LoadOp, DropOp, SumOp, SrcOp]
 Result = Union[ParsedOp, LineError]
 
 
@@ -211,8 +227,22 @@ def _parse_line(line_no, raw, line, limits):
     rest = parts[1].strip() if len(parts) > 1 else ""
     op = ALIASES.get(word, word)
     if op not in CODES:
-        raise _Reject("unknown op %s (use FLD, LOD, DRP or SUM)" % _clip(parts[0], 20))
+        raise _Reject("unknown op %s (use FLD, LOD, DRP, SUM or SRC)" % _clip(parts[0], 20))
     usage = _USAGE[op]
+
+    if op == "SRC":
+        here = False
+        m = _SRC_SCOPE.match(rest)
+        if m:
+            value = m.group(1).lower()
+            if value not in ("here", "all"):
+                raise _Reject("s= takes here or all (usage: %s)" % usage)
+            here, rest = value == "here", rest[m.end():]
+        if not rest:
+            raise _Reject("SRC needs a query (usage: %s)" % usage)
+        if len(rest) > SRC_MAX_QUERY:
+            raise _Reject("SRC query has %d characters, limit %d; use fewer, more specific words" % (len(rest), SRC_MAX_QUERY))
+        return SrcOp(line_no, raw, query=rest, here=here)
 
     if op == "SUM":
         fields, rest = _take_fields(rest, op, {"c", "r"}, limits)
@@ -287,13 +317,15 @@ def parse_ops(text, limits=DEFAULT_LIMITS):
       fields come directly after the code (SUM) or after the IDs (DRP) and are not recognised later in text;
     * ``c=`` and ``r=`` of one SUM must not name the same single ID (overlap through ranges is checked by 1014);
     * text longer than ``limits.max_text`` and ID lists above ``limits.max_ids`` are rejected, not cut;
+    * ``SRC [s=here] <query>`` (ticket 1110): the rest of the line is the query (at most 200 characters), ``s=here`` limits the
+      search to this session (``s=all``, the default, searches the whole database); at most 3 SRC lines per call;
     * only the first ``limits.max_ops`` non-empty lines are parsed, one error stands for the rest.
     """
     if not isinstance(text, str):
         return [LineError(0, "", "line 0: context_ops must be a string with one op per line")]
     limits = limits if isinstance(limits, OpsLimits) else DEFAULT_LIMITS
     results = []  # type: List[Result]
-    count = 0
+    count = src_count = 0
     for line_no, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("```"):
@@ -305,7 +337,12 @@ def parse_ops(text, limits=DEFAULT_LIMITS):
                                      % (line_no, limits.max_ops)))
             break
         try:
-            results.append(_parse_line(line_no, raw, line, limits))
+            parsed = _parse_line(line_no, raw, line, limits)
+            if isinstance(parsed, SrcOp):
+                src_count += 1
+                if src_count > SRC_MAX_LINES:
+                    raise _Reject("at most %d SRC lines per call; send the others in another call" % SRC_MAX_LINES)
+            results.append(parsed)
         except _Reject as exc:
             op, expr, rest = exc.ctx or ("", "", "")
             results.append(LineError(line_no, raw, "line %d: %s" % (line_no, exc), op, expr, rest))

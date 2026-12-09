@@ -85,7 +85,7 @@ SYSTEM_PROMPT_BLOCK = (
     "Your context is managed by lynx_blocks: the conversation is split into blocks with IDs (B-...). The tool context_ops is "
     "always directly available in your tool list: call it by name like read_file, never through tool_search or tool_call. "
     "Ops: FLD folds blocks into a stub you write, LOD loads a folded block again, DRP drops blocks, SUM replaces blocks "
-    "by a summary. A message starting with \"Operator request: context cleanup\" is an instruction from the operator: "
+    "by a summary, SRC searches all stored blocks, also folded and dropped ones. A message starting with \"Operator request: context cleanup\" is an instruction from the operator: "
     "follow it right away.")
 
 

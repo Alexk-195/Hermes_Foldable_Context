@@ -33,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
                   "keep_task": True},
     "abstract": {"enabled": True, "min_chars": 5000, "model": "", "provider": "", "timeout": 60.0, "max_tokens": 4000,
                  "parallel": 2, "max_chars": 1500},
+    "search": {"max_hits": 10, "summary_chars": 300},
     "ops": {"max_ops": 50, "max_ids": 200, "target_text": 500, "max_text": 1500},
 }
 _ENVIRONMENT = {
@@ -65,13 +66,15 @@ _ENVIRONMENT = {
     "abstract.max_tokens": "LYNX_BLOCKS_ABSTRACT_MAX_TOKENS",
     "abstract.parallel": "LYNX_BLOCKS_ABSTRACT_PARALLEL",
     "abstract.max_chars": "LYNX_BLOCKS_ABSTRACT_MAX_CHARS",
+    "search.max_hits": "LYNX_BLOCKS_SEARCH_MAX_HITS",
+    "search.summary_chars": "LYNX_BLOCKS_SEARCH_SUMMARY_CHARS",
 }
 _CHOICES = {"id_style": ("prefix", "suffix", "tools_only")}  # keep in step with message_blocks.ID_STYLES
 _FRACTIONS = {"cleanup_fraction", "emergency_fraction", "emergency_target", "notice_step"}
 _NONNEGATIVE = {"protect_users", "protect_pairs", "emergency.time_budget", "emergency.loop_budget"}
 _POSITIVE = {"chars_per_token", "sum.timeout", "sum.max_tokens", "emergency.chunk_tokens", "emergency.parallel", "abstract.min_chars", "abstract.timeout",
              "abstract.max_tokens", "abstract.parallel", "abstract.max_chars", "ops.max_ops", "ops.max_ids",
-             "ops.target_text", "ops.max_text"}
+             "ops.target_text", "ops.max_text", "search.max_hits", "search.summary_chars"}
 
 
 def _load_yaml():
