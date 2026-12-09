@@ -5,8 +5,8 @@
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{booktabs}
-\usepackage{tikz}
-\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\usepackage{graphicx}
+\graphicspath{{../figures/}}
 \usepackage{listings}
 \usepackage{xcolor}
 \usepackage{enumitem}
@@ -171,46 +171,8 @@ Figure~\ref{fig:tree} shows a small tree before and after a \texttt{FLD} and a \
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[
-  font=\small,
-  leaf/.style={draw, rounded corners=2pt, fill=black!4, inner sep=3pt},
-  inner/.style={draw, thick, rounded corners=2pt, fill=black!12, inner sep=3pt},
-  frontier/.style={draw, dashed, inner sep=6pt},
-  >={Stealth[length=2mm]},
-  level distance=1.35cm,
-  sibling distance=0.15cm,
-  edge from parent/.style={draw, ->}
-]
-% BEFORE
-\begin{scope}
-\node[leaf] (u) {B-1 user};
-\node[leaf, right=0.1cm of u] (a) {B-2 asst};
-\node[leaf, right=0.1cm of a] (t) {B-3 tool 32k};
-\node[leaf, right=0.1cm of t] (a2) {B-4 asst};
-\node[leaf, right=0.1cm of a2] (t2) {B-5 tool 25k};
-\node[leaf, right=0.1cm of t2] (a3) {B-6 asst};
-\node[draw, dashed, fit=(u)(a)(t)(a2)(t2)(a3), label=below:{frontier (before)}] {};
-\node[above=0.25cm of a2] {\textbf{before}};
-\end{scope}
-% AFTER
-\begin{scope}[shift={(0,-4.2)}]
-\node[inner] (s) {B-9 SUM 210c}
-  child[sibling distance=2.6cm] {node[inner] (f) {B-8 FLD 130c}
-    child[sibling distance=1.5cm] {node[leaf] {B-2 asst}}
-    child[sibling distance=1.5cm] {node[leaf] {B-3 tool}}}
-  child[sibling distance=2.6cm] {node[inner] {B-7 FLD 120c}
-    child[sibling distance=1.5cm] {node[leaf] {B-4 asst}}
-    child[sibling distance=1.5cm] {node[leaf] {B-5 tool}}}
-  child[sibling distance=1.5cm] {node[leaf] (u2) {B-1 user}};
-\node[leaf, right=1.6cm of s] (a6) {B-6 asst};
-\node[draw, dashed, fit=(s)(a6), label=below:{frontier (after FLD + SUM)}] {};
-\node[above=0.25cm of s] {\textbf{after}};
-\end{scope}
-\end{tikzpicture}
-\caption{A small tree before and after two operations. \texttt{FLD B-2,B-3} and \texttt{FLD B-4,B-5} replace
-the leaves with stubs B-8 and B-7 on the frontier; \texttt{SUM r=B-7,B-8} replaces both stubs with the
-summary B-9. The first real user message (B-1) and the newest assistant message (B-6) stay on the frontier.
-The leaves remain in the store and stay loadable with \texttt{LOD}.}
+\includegraphics[width=\textwidth]{fig1_block_tree.pdf}
+\caption{The stored, append-only block tree (leaves, FLD nodes, a SUM node; frontier blocks in bold outline) and the request \texttt{select\_context} renders from the frontier (system prompt with the fixed lynx\_blocks block, visible blocks in full, summaries as a short user message), without rewriting stored blocks. Source: \texttt{docs/figures/fig1\_block\_tree.svg}.}
 \label{fig:tree}
 \end{figure}
 
@@ -246,6 +208,13 @@ is appended with the source IDs. \\
 three-letter codes; IDs only, no paths or content selectors.}
 \label{tab:ops}
 \end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig2_four_ops.pdf}
+\caption{The \texttt{context\_ops} operations as before/after pictures of blocks: \texttt{FLD} folds blocks into a stub, \texttt{LOD} loads content back (shown in the tool result), \texttt{DRP} drops blocks from the context without a trace, \texttt{SUM} replaces the sources with a summary that records them; plus the read-only full-text search \texttt{SRC} with schematic hit lines. Source: \texttt{docs/figures/fig2\_four\_ops.svg}.}
+\label{fig:ops}
+\end{figure}
 
 \paragraph{Search (\texttt{SRC}).} Folded, summarised or dropped knowledge stays findable: \texttt{SRC <words>}
 searches an SQLite FTS5 index over the text of all leaf, fold, summary and abstract blocks of the database
@@ -353,6 +322,13 @@ start or end of assistant text before it is stored or shown.
 
 \subsection{Fill level, notices and the emergency machinery}
 
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig3_fill_thresholds.pdf}
+\caption{The 0--100\,\% fill axis: the cleanup line with one notice per \texttt{notice\_step} (request, reminder, urgent), the emergency line and the emergency fold back to \texttt{emergency\_target}; how the cleanup request reaches the model (turn start: appended to the user message; tool loop: trailing request-only user message), and what the emergency fold keeps. Source: \texttt{docs/figures/fig3\_fill\_thresholds.svg}.}
+\label{fig:fill}
+\end{figure}
+
 The engine estimates the fill level of the window itself (characters per token, default 4) and compares it
 against configurable lines: \texttt{cleanup\_fraction} (default 0.65; above it the model gets a cleanup
 notice) and \texttt{emergency\_fraction} (default 0.90; above it the engine folds the oldest unprotected
@@ -377,33 +353,8 @@ Figure~\ref{fig:pipeline} shows how the engine sits inside a Hermes request.
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[
-  font=\small, node distance=0.55cm and 0.7cm,
-  box/.style={draw, rounded corners=2pt, inner sep=5pt, align=center},
-  store/.style={draw, cylinder, shape border rotate=90, aspect=0.22, inner sep=5pt, align=center},
-  >={Stealth[length=2mm]}
-]
-\node[box] (hermes) {Hermes Agent\\ (turn assembly)};
-\node[box, right=of hermes] (select) {\texttt{select\_context}\\ (engine)};
-\node[box, right=of select] (render) {render\\ (\texttt{tools\_only},\\ echo strip)};
-\node[box, right=of render] (llm) {provider\\ call};
-\node[store, below=1.0cm of select] (db) {SQLite\\ + block files};
-\node[box, below=1.0cm of render] (ops) {\texttt{context\_ops}\\ tool call};
-
-\draw[->] (hermes) -- (select);
-\draw[->] (select) -- (render);
-\draw[->] (render) -- (llm);
-\draw[->] (select) -- (db);
-\draw[<->] (ops) -- (db);
-\draw[->] (llm.south) |- (ops.east);
-\draw[->] (ops.north) -- ++(0,0.35) -| (select.south east);
-\node[below=0.15cm of llm, align=center, font=\footnotesize] {notices appended to\\ tool results / user msg};
-\end{tikzpicture}
-\caption{Request pipeline. Hermes assembles the request; the engine's \texttt{select\_context} folds above
-the emergency line (request-only), renders the frontier (deterministic, cache-stable when nothing changed),
-and appends the fill level as a notice when needed. The model answers with at most one tool call; a
-\texttt{context\_ops} call is executed immediately against the store and its result is fed back into the
-next request. Ops and usage are logged; nothing is deleted.}
+\includegraphics[width=\textwidth]{fig4_request_flow.pdf}
+\caption{Request flow inside Hermes: user message, turn assembly, the steps of \texttt{select\_context}, the provider call, the assistant reply, tool calls (\texttt{context\_ops} $\rightarrow$ \texttt{handle\_tool\_call} $\rightarrow$ block tree), the tool loop back into \texttt{select\_context}, and the trailing cleanup request. Source: \texttt{docs/figures/fig4\_request\_flow.svg}.}
 \label{fig:pipeline}
 \end{figure}
 
@@ -536,6 +487,11 @@ gpt-6-luna, and zero ID echoes after the rendering change. The honest weaknesses
 no A/B comparison, no large-scale live abstract verification --- and structural costs (front-fold cache
 misses, review-fork overhead). The next steps are the A/B measurement, fork marking, and a second long run
 with all fixes in place.
+
+\section*{License}
+
+The lynx\_blocks software and this paper are released under the MIT License; see \texttt{LICENSE} in the
+repository root.
 
 \begin{thebibliography}{9}
 \bibitem{t1000} Ticket 1000: \emph{Explore LLM-refined agent context via encoded hints}. Decisions:

@@ -19,3 +19,5 @@ Persistent, traceable context trees for long-running Hermes agent sessions. The 
 - `SRC` full-text search with bm25 ranking, OR retry, `now:` line and an optional time range.
 
 See docs/paper/lynx_blocks.tex (repo root) for the method, implementation and achievements. Numbers from live runs are in the paper, not repeated here.
+
+License: MIT, see LICENSE at the repository root.

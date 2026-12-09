@@ -49,3 +49,7 @@ Limits, stated honestly in the paper: no A/B comparison against the unmodified h
 - `tickets/` — ticket history (open and done), the project's working log
 - `scripts/` — helper scripts (context build, echo-rate analysis, live op watcher)
 - `context.py` — prints the project overview for AI agents (see `CLAUDE.md`)
+
+## License
+
+MIT — see [LICENSE](LICENSE).
