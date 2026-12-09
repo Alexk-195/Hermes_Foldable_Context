@@ -513,6 +513,37 @@ class LynxBlocksEngine(ContextEngine):
         chars = self.store().fill_chars(self.session_id)
         return chars // self.config.chars_per_token + self._overhead_tokens()
 
+    def display_usage(self, messages) -> Optional[tuple]:
+        """Status bar figure (ticket 1130): ``(tokens, "provider_usage_plus_estimate")`` or None before any response.
+
+        The provider prompt tokens of the *last* response, corrected by the change of the rendered frontier since that
+        request (a fold or drop made after it lowers the figure at once), plus an estimate of the rows of ``messages``
+        that are not registered yet, as they will be rendered (``[B-x] `` tag included). Raw rows that a fold hides are
+        never counted. Display only; never raises (the host falls back to its own figure)."""
+        if not self.session_id:
+            return None
+        try:
+            store, cpt = self.store(), self.config.chars_per_token
+            usage = store.last_usage(self.session_id)
+            if not usage or not usage.get("prompt_tokens"):
+                return None
+            then = store.fill_chars(self.session_id, usage["op_id"]) if usage.get("op_id") is not None else None
+            now = store.fill_chars(self.session_id)
+            delta = (now - then) // cpt if then is not None else 0
+            known = self._known
+            new = 0
+            for msg in messages or ():
+                uid = message_blocks.message_uid(msg)
+                if uid is not None and (uid in known or uid.startswith(message_blocks.STUB_UID_PREFIX) or store.conn.execute(
+                        "SELECT 1 FROM blocks WHERE session = ? AND message_uid = ?", (self.session_id, uid)).fetchone()):
+                    continue  # registered: its rendering is in the frontier
+                new += (len(message_blocks.leaf_text(msg)) + 9) // cpt
+            used = int(usage["prompt_tokens"]) - int(usage.get("notice_chars") or 0) // cpt + delta + new
+            return max(0, used), "provider_usage_plus_estimate"
+        except Exception:
+            log.warning("could not compute the display usage", exc_info=True)
+            return None
+
     def emergency_line(self) -> int:
         """Tokens above which the context is in an emergency: ``emergency_fraction`` x window. Computed from the window, not
         read from ``threshold_tokens``: the host lowers that attribute when its (here unused) auxiliary summary model has a
