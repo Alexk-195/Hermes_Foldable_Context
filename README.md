@@ -1,10 +1,10 @@
-# Context-Folding: persistent context trees for Hermes agents
+# Hermes Foldable Context (HFC): persistent context trees for Hermes agents
 
 The agent is in charge of its own memory. No outside process silently rewrites its history: Hermes Foldable Context (HFC) lets the model itself run long tasks — hours, thousands of messages, tool-loop after tool-loop — without uncontrolled automatic compaction firing from the outside. Compaction becomes a deliberate, stepwise act performed by the very mind that needs the knowledge: fold what is cold, keep what is hot, restore anything on demand. Every cut is precise (block by block, line by line), every cut is recorded, and nothing is ever lost — folded content stays one `LOD` away.
 
-As far as we know, this is new: agents have never before edited their own context live, inside a production harness, as part of ordinary tool use — measuring fill levels, receiving step-by-step nudges, and compacting their own window exactly as much as the moment requires. No separate summariser guessing what the next turn needs, no 90 % cliff where the harness panics and rewrites everything. The model simply keeps its own house in order, continuously, while the work proceeds.
+The idea of a model managing its own context is not new: MemGPT/Letta, AgentFold, Context-Folding and Anthropic's context editing go in similar directions (see the related-work section of the paper). HFC's part is a lossless, addressable and searchable block store behind model-driven folding, integrated into the Hermes Agent harness. The results so far are observations from live runs with one small model, not a controlled evaluation.
 
-HFC is a Hermes Agent `ContextEngine` plugin that keeps conversation knowledge in a persistent, traceable tree. The active context is the tree frontier: `FLD` folds blocks into stubs, `SUM` creates summaries, `LOD` restores blocks, and `DRP` removes them from active context without deleting them.
+HFC is a Hermes Agent `ContextEngine` plugin (implemented as `hermes_plugin/lynx_blocks/`) that keeps conversation knowledge in a persistent, traceable tree. The active context is the tree frontier: `FLD` folds blocks into stubs, `SUM` creates summaries, `LOD` restores blocks, and `DRP` removes them from active context without deleting them.
 
 The main model applies operations immediately through the `context_ops` tool. Block content is stored in read-only Markdown files; SQLite stores IDs, metadata, references, and the operation log.
 
@@ -37,13 +37,15 @@ Fill-level machinery keeps a session alive inside tool loops: a cleanup request 
 ## Achievements
 
 - Working Hermes `ContextEngine` plugin: `context_ops` DSL, block store (SQLite + read-only block files), frontier rendering, protection rules, emergency fold ladder, fill-level notices, usage log.
-- Survives long tool loops: in-loop emergency folds and stepped cleanup notices keep the fill under the emergency line without using Hermes compression attempts.
+- Long tool loops: in-loop emergency folds and stepped cleanup notices handle fill without Hermes compression attempts. Not always successful: one long run went well above the emergency line (see the paper).
 - Large blocks are first-class: LOD without per-call size caps, partial line-range LOD, LLM-written abstracts with budget handling for reasoning models.
-- Prompt-cache friendly: deterministic rendering, tool-call-only ops, 92 %+ cache-read rates measured on live runs.
+- Prompt-cache aware: deterministic rendering and tool-call-only ops. Cache-read rates of 92 %+ were measured on live runs, but an append-only session reaches that too, and calls right after folds near the front drop to 20–55 %.
 - `SRC`: full-text search over all blocks (bm25, OR retry, `now:` line, optional time range).
-- A paper describing the method, implementation and achievements: `docs/paper/lynx_blocks.tex` (built to `lynx_blocks.pdf`).
+- A paper describing the method, implementation, related work, live observations and limitations: `docs/paper/lynx_blocks.tex` (built to `lynx_blocks.pdf`).
 
-Limits, stated honestly in the paper: no A/B comparison against the unmodified harness yet, and no synthetic benchmark.
+Limits, stated in the paper: no A/B comparison against plain Hermes compaction yet, no benchmark, one small model (Inkling 2 Small), mixed notice-following, and a high op rejection rate (38 % of model ops in one run, mostly wrong IDs).
+
+HFC needs small host-side hooks in Hermes (engine tools in tool search, a system-prompt block, an engine-provided status bar figure); they live on the `lynx-blocks` branch of [Alexk-195/hermes-agent](https://github.com/Alexk-195/hermes-agent/tree/lynx-blocks).
 
 ## Layout
 
