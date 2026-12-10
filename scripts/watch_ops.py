@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # @file_purpose Live view of the context ops of one lynx_blocks session (ticket 1034): tails the ops table of the database and refreshes a table of the newest cleanup ops
-# @keywords watch_ops watch ops live tail follow session context_ops FLD FOD LOD SUM REG fill_before fill_after refresh terminal 1034
+# @keywords watch_ops watch ops live tail follow session context_ops FLD FOD LOD REG fill_before fill_after refresh terminal 1034
 """Watch the context ops of a lynx_blocks session live.
 
 Replaces the hand-rolled ``watch -n 2 "sqlite3 ..."`` command. Opens the database read-only

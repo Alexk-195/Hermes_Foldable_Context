@@ -129,7 +129,7 @@ class Report:
         rows = self.usage_rows()
         notes = [dict(r) for r in self.c.execute("SELECT * FROM notices WHERE session=? ORDER BY id", (self.s,))]
         sums = [dict(r) for r in self.c.execute("SELECT * FROM usage WHERE session=? AND source='sum' ORDER BY id", (self.s,))]
-        out.append("== Fill level, cache and first changed block per API call (%d calls, %d SUM calls) ==" % (len(rows), len(sums)))
+        out.append("== Fill level, cache and first changed block per API call (%d calls, %d summariser calls) ==" % (len(rows), len(sums)))
         out.append("%4s %8s %8s %6s %8s %8s %6s %5s  %s" % (
             "call", "time", "prompt", "fill%", "cache_rd", "cache_wr", "hit%", "op", "first changed block"))
         prev_ids, prev_sizes, total = None, {}, {"prompt": 0, "read": 0, "write": 0}
@@ -183,7 +183,7 @@ class Report:
             out.append("total prompt tokens %d, cache read %d (%.1f%%), cache write %d" % (
                 total["prompt"], total["read"], 100.0 * total["read"] / max(1, total["prompt"]), total["write"]))
         if sums:
-            out.append("SUM calls: %s" % ", ".join("%s input tokens (%s chars)" % (x["prompt_tokens"], x["rendered_size"]) for x in sums))
+            out.append("summariser calls: %s" % ", ".join("%s input tokens (%s chars)" % (x["prompt_tokens"], x["rendered_size"]) for x in sums))
         commits = self.c.execute("SELECT COUNT(*) FROM commits WHERE session=?", (self.s,)).fetchone()[0]
         out.append("notices given: %d, durable commits: %d" % (sum(1 for n in notes if n["kind"] == "notice"), commits))
         out.append("")
@@ -317,7 +317,7 @@ class Report:
                 return "%s leaf %s %dc%s: %s" % (name(b), d["role"], files.get(b, 0), mark, one_line(self.content(b), leaf_width))
             if d["kind"] == "loaded":
                 return "%s loaded from %s%s" % (name(b), ",".join(name(x) for x in loaded.get(b, [])), mark)
-            op = "FLD" if d["kind"] == "fold" else "SUM"
+            op = "FLD" if d["kind"] == "fold" else "SUM"  # summary: legacy node from before ticket 1140
             return "%s %s %dc, %d leaves%s: %s" % (name(b), op, files.get(b, 0), len(set(leaf_of.get(b, []))), mark,
                                                     one_line(self.content(b), leaf_width))
 

@@ -14,12 +14,12 @@ protect_pairs: 3 # newest tool pairs of the running turn protected
 chars_per_token: 4 # characters per estimated token
 id_style: tools_only # where block IDs are rendered: prefix (start of every message), suffix (line after every message), tools_only (none on assistant messages)
 sum: # model request settings
-  model: "" # SUM model; empty uses the main model
-  provider: "" # SUM provider; empty uses the main provider
-  timeout: 120 # SUM call timeout in seconds
-  max_tokens: 8000 # maximum SUM tokens, reasoning included; sized for reasoning models (e.g. Inkling 2 Small, mandatory reasoning): the answer budget must fit reasoning plus text, or the model returns no text (ticket 1035)
+  model: "" # model for the emergency-ladder summariser; empty uses the main model
+  provider: "" # provider for the emergency-ladder summariser; empty uses the main provider
+  timeout: 120 # seconds per summariser call
+  max_tokens: 8000 # maximum output tokens per summariser call, reasoning included; sized for reasoning models (e.g. Inkling 2 Small, mandatory reasoning): the answer budget must fit reasoning plus text, or the model returns no text (ticket 1035)
   stub: false # use the development-only placeholder summariser
-emergency: # emergency folds (ticket 1024): sections become summaries written by the SUM model, headline stubs as fallback
+emergency: # emergency folds (ticket 1024): sections become fold nodes written by the summariser model, headline stubs as fallback
   summaries: true # false = headline stubs only, no model call
   time_budget: 90 # seconds for all summary calls of one compress() (also capped at 80% of Hermes' compression.context_timeout_seconds)
   loop_budget: 30 # seconds a fold inside a tool loop (before a request) may wait for summaries; 0 = headline stubs at once

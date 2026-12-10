@@ -57,7 +57,6 @@ def tool_description(style="prefix"):
         "DRP <ids>  drop what is no longer needed; nothing of it stays in the context, but it stays loadable by ID and findable with SRC. "
         "To keep only a result: write it first (your reply or a FLD stub), then DRP the rest. u=<real user ID> is optional (records who asked). "
         "FLD keeps a stub; DRP does not.\n"
-        "SUM [c=<ids>] r=<ids> [focus]  a summary replaces the r blocks (c = read-only background)\n"
         "SRC [s=here] [since=7d] [until=YYYY-MM-DD] <words>  search blocks incl. folded/dropped; time: <when>=YYYY-MM-DD, today, yesterday or <n>h/d/w; a fold carries the fold time; load LOD\n"
         "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
         "Keep a stub or focus within about 500 characters (hard limit 1500). "
@@ -103,7 +102,7 @@ class EngineConfig:
     * ``emergency_in_loop`` (``LYNX_BLOCKS_EMERGENCY_IN_LOOP``, default true): ``select_context`` itself runs the emergency
       fold before a request is built when the fill is above the emergency line, so a long tool loop is held down without
       Hermes' per-turn compression attempts (ticket 1022);
-    * ``emergency_*`` (ticket 1024, file section ``emergency``): ``summaries`` (emergency folds are written by the SUM model;
+    * ``emergency_*`` (ticket 1024, file section ``emergency``): ``summaries`` (emergency folds are written by the summariser model;
       false = headline stubs), ``time_budget`` / ``loop_budget`` seconds for the summary calls of ``compress()`` / of a fold inside
       a tool loop, ``chunk_tokens`` largest input of one call, ``parallel`` calls at once, ``keep_task`` (the first real user
       message is not folded by the emergency ladder);
@@ -113,10 +112,10 @@ class EngineConfig:
       ``SRC`` and ``summary_chars`` (``LYNX_BLOCKS_SEARCH_SUMMARY_CHARS``, default 300) characters of the summary of a hit;
     * ``id_style`` (``LYNX_BLOCKS_ID_STYLE``, default ``tools_only``; ticket 1023): where the block ID is rendered, ``prefix`` (start of
       every message), ``suffix`` (line ``\u27e6B-x\u27e7`` after every message) or ``tools_only`` (no ID on assistant messages);
-    * ``sum_stub``: use the built-in :func:`stub_summariser` instead of the model call (``LYNX_BLOCKS_SUM_STUB=1``; development);
+    * ``sum_stub``: use the built-in :func:`stub_summariser` instead of the model call (``LYNX_BLOCKS_SUM_STUB=1``; development; the emergency ladder and abstracts use it too);
     * ``chars_per_token`` (``LYNX_BLOCKS_CHARS_PER_TOKEN``, default 4): characters per token of the own fill estimate
       (fill level, notices, ``context_ops`` report; the emergency ladder of ``compress()`` keeps its own 4);
-    * ``sum_model`` / ``sum_provider`` (``LYNX_BLOCKS_SUM_MODEL`` / ``_PROVIDER``): model of the SUM call, default the main
+    * ``sum_model`` / ``sum_provider`` (``LYNX_BLOCKS_SUM_MODEL`` / ``_PROVIDER``): model of the summariser call (emergency folds), default the main
       model (an override needs ``plugins.entries.lynx_blocks.llm.allow_model_override: true`` in ``config.yaml``);
       ``sum_timeout`` seconds (``LYNX_BLOCKS_SUM_TIMEOUT``, default 120) and ``sum_max_tokens`` (``LYNX_BLOCKS_SUM_MAX_TOKENS``, 8000).
     """
@@ -202,7 +201,7 @@ class EngineConfig:
 
 
 def stub_summariser(context_texts, replace_texts, focus):
-    """Placeholder for the SUM call (ticket 1017 replaces it): the first 60 characters of every replaced block."""
+    """Placeholder summariser (ladder/abstracts stand-in): the first 60 characters of every replaced block."""
     parts = []
     for text in replace_texts:
         flat = " ".join(text.split())
@@ -226,7 +225,7 @@ def _room_chars(config, context_length, fill):
     return max(0, int(config.cleanup_fraction * context_length * config.chars_per_token) - fill)
 
 
-def run_context_ops(store, session, args, messages, *, config, is_real_user_msg, summariser=None, context_length=0,
+def run_context_ops(store, session, args, messages, *, config, is_real_user_msg, context_length=0,
                     known=None):
     """Execute one ``context_ops`` call and return the tool result text.
 
@@ -247,11 +246,9 @@ def run_context_ops(store, session, args, messages, *, config, is_real_user_msg,
     by_uid = register_messages(store, session, messages, turn, known)
     protected = protected_blocks(messages, by_uid, is_real_user_msg, config.keep_users, config.keep_pairs)
     real_users = real_user_blocks(messages, by_uid, is_real_user_msg)
-    if summariser is None and config.sum_stub:
-        summariser = stub_summariser
     before = store.fill_chars(session)
     results = apply_ops(store, session, ops, author="main_llm", turn=turn, protected=protected,
-                        is_real_user=real_users, summariser=summariser, max_ids=config.limits.max_ids,
+                        is_real_user=real_users, max_ids=config.limits.max_ids,
                         room_chars=_room_chars(config, context_length, before),
                         loaded_to_frontier=False, complete_pairs=config.id_style == "tools_only",
                         chars_per_token=config.chars_per_token, search_max_hits=config.search_max_hits,
@@ -261,7 +258,7 @@ def run_context_ops(store, session, args, messages, *, config, is_real_user_msg,
     loaded = []
     for r in results:
         line = "line %d %s %s" % (r.line_no, r.code, r.status)
-        if r.new_block is not None and r.code in ("FLD", "SUM", "LOD"):
+        if r.new_block is not None and r.code in ("FLD", "LOD"):
             line += " (new block %s)" % block_id.encode(r.new_block)
         extra = [part for part in (r.loaded_text, r.reason) if part]
         if extra:

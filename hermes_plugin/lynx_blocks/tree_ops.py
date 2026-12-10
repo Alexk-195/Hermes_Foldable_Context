@@ -1,5 +1,5 @@
-# @file_purpose Semantics of the context_ops ops on the knowledge tree: apply_ops runs FLD LOD DRP SUM in one transaction with per-op validation and results
-# @keywords tree_ops apply_ops OpResult format_results resolve_items FLD LOD DRP SUM summariser protected is_real_user room_chars LineRange line range partial LOD replace tool pair frontier order range resolution authorised_by loaded_from loaded_chars loaded size token estimate
+# @file_purpose Semantics of the context_ops ops on the knowledge tree: apply_ops runs FLD LOD DRP SRC in one transaction with per-op validation and results
+# @keywords tree_ops apply_ops OpResult format_results resolve_items FLD LOD DRP SRC protected is_real_user room_chars LineRange line range partial LOD replace tool pair frontier order range resolution authorised_by loaded_from loaded_chars loaded size token estimate
 """Apply parsed ``context_ops`` ops (see :mod:`ops_parser`) to the knowledge tree (ticket 1014, ticket 1010
 "Operations", "Protected").
 
@@ -14,8 +14,8 @@ Rules, in the order they are checked:
   be in the context and d must not come before a; the limit ``max_ids`` applies to the resolved blocks;
 * ``unknown ID`` (well formed, not in the database; numbers without a finished block count as unknown) versus
   ``not in the current context`` (exists, but folded, summarized or dropped);
-* FLD, SUM ``r=``, DRP act only on context nodes that are not protected and whose tool pair is complete in the
-  op; FLD/SUM/DRP are all-or-nothing per op, LOD validates each reference on its own;
+* FLD and DRP act only on context nodes that are not protected and whose tool pair is complete in the
+  op; FLD/DRP are all-or-nothing per op, LOD validates each reference on its own;
 * LOD (ticket 1020): the only limit is the room before the cleanup line; items may be line ranges ``B-x:<from>-<to>``
   (stored on the ``loaded_from`` edge, shown in the item header); lines that an earlier LOD result still carries in the
   context are not loaded again; ``replace=<ids>`` drops old copies in the same op (DRP rules);
@@ -25,33 +25,25 @@ Rules, in the order they are checked:
   headlines; ticket 1110 removed the hidden-facts note of ticket 1024). Optional ``u=`` records which real user asked for it,
   with no other effect; a dropped block stays loadable by its ID.
 
-The caller passes the protection inputs (``protected``: set of block numbers; ``is_real_user``: callable or set)
-and the injected ``summariser(context_texts, replace_texts, focus) -> str``.
-
-The summariser is a slow LLM call and must never run while the write lock of the machine-wide database is held.
-So before the transaction each SUM op is resolved and validated read only against the frontier at the start of
-the call and, if valid, the summariser is called (an invalid SUM does not trigger a call). Inside the transaction
-the op uses that text only if its ``r``/``c`` blocks resolve to the same blocks as before; if an earlier op of the
-same call changed them it is rejected ("send SUM in a separate call"). Texts of SUM ops that end up rejected are
-simply discarded.
+The caller passes the protection inputs (``protected``: set of block numbers; ``is_real_user``: callable or set).
 """
 from dataclasses import dataclass
 from typing import List, Optional
 
 try:
     from . import block_id, headlines, search
-    from .ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SrcOp, SumOp
+    from .ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SrcOp
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import block_id
     import headlines
     import search
-    from ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SrcOp, SumOp
+    from ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SrcOp
 
 
 @dataclass
 class OpResult:
     """Result of one op. ``reason`` explains a rejection; for an applied LOD it lists skipped references.
-    ``new_block`` is the new node (FLD/SUM/LOD), ``content`` the text LOD loaded."""
+    ``new_block`` is the new node (FLD/LOD), ``content`` the text LOD loaded."""
 
     line_no: int
     raw: str
@@ -113,14 +105,13 @@ def _loaded_info(segments, parts, total_chars, chars_per_token):
 class _Call:
     """State of one apply_ops call: the working frontier and the limits."""
 
-    def __init__(self, store, tx, session, frontier, protected, is_real_user, summariser, max_ids,
-                 room_chars, pool, presums=None, loaded_to_frontier=True, complete_pairs=False,
+    def __init__(self, store, tx, session, frontier, protected, is_real_user, max_ids,
+                 room_chars, pool, loaded_to_frontier=True, complete_pairs=False,
                  chars_per_token=4, now=None):
         self.store, self.tx, self.session = store, tx, session
         self.now = now
         self.chars_per_token = chars_per_token
         self.last_loaded = None  # set by an applied LOD: {"parsed": ..., "text": ...}
-        self.presums = presums or {}  # id(SumOp) -> result of presummarize
         self.pool = pool  # kind -> reserved block numbers not yet used
         self.frontier = frontier
         self.protected = frozenset(protected)
@@ -128,7 +119,6 @@ class _Call:
                                   else {block: "protected" for block in protected})
         self.is_real_user = is_real_user if callable(is_real_user) or is_real_user is None \
             else frozenset(is_real_user).__contains__
-        self.summariser = summariser
         self.max_ids = max_ids
         self.room_chars = room_chars
         self.loaded_total = 0  # characters loaded by earlier LOD ops of this call
@@ -140,7 +130,7 @@ class _Call:
         self.src_pending = 0
 
     def take(self, kind):
-        """A reserved block number for a new node (reserved before the transaction, one per FLD/SUM/LOD op)."""
+        """A reserved block number for a new node (reserved before the transaction, one per FLD/LOD op)."""
         return self.pool[kind].pop(0)
 
     # ---------------------------------------------------------------- shared checks
@@ -148,7 +138,7 @@ class _Call:
     def resolve(self, items, on_frontier, what, skipped=None):
         """Resolve ID items (ints and IdRange) to block numbers. Ranges are resolved in frontier order.
 
-        ``on_frontier``: plain IDs must be in the context too (FLD/SUM r/DRP) or only exist (LOD, SUM c).
+        ``on_frontier``: plain IDs must be in the context too (FLD/DRP) or only exist (LOD).
         Returns numbers in context order (``on_frontier``) or in written order. A bad item raises _Reject, or,
         when a ``skipped`` list is given (LOD), is appended to it and the other items still count.
         """
@@ -405,70 +395,6 @@ class _Call:
         self.replace_in_frontier(ids, new)
         return new, None, ""
 
-    def sum_inputs(self, op):
-        """Resolve and validate a SUM against the current frontier (read only); returns ``(r, c, context_texts,
-        replace_texts)``; raises _Reject."""
-        try:
-            r = self.resolve(op.r, True, "r=")
-            r = self.check_removable(r, "SUM")
-        except _Reject as exc:
-            raise _Reject(str(exc) + self.hint(op.r, "summarized", lambda e: "SUM %sr=%s%s" % (
-                "c=%s " % ",".join(block_id.format_item(i) for i in op.c) if op.c else "", e,
-                " " + _short_text(op.text) if op.text else ""))) from None
-        c = self.resolve(op.c, False, "c=") if op.c else []
-        both = sorted(set(r) & set(c))
-        if both:
-            raise _Reject("c= and r= overlap at %s; background blocks must not be replaced" % _name(both[0]))
-        for b in c:
-            err = self.readable(b)
-            if err:
-                raise _Reject("c= %s: %s" % (_name(b), err))
-        return r, c, [self.store.render_block(b) for b in c], [self.store.render_block(b) for b in r]
-
-    def presummarize(self, op):
-        """Before the transaction: validate the SUM read only against the frontier at the start of the call and call
-        the summariser (no lock held). Returns ``(inputs, text or None, error or None)`` or None if the op is
-        invalid (the transaction will reject it with the proper reason, without any summariser call)."""
-        try:
-            inputs = self.sum_inputs(op)
-        except _Reject:
-            return None
-        try:
-            return inputs, self.summariser(inputs[2], inputs[3], op.text), None
-        except Exception as exc:
-            return inputs, None, "summariser failed: %s: %s" % (type(exc).__name__, exc)
-
-    def summarize(self, op, op_id):
-        pre = self.presums.get(id(op))
-        changed = ("r=/c= blocks changed by an earlier op in this call; send SUM in a separate call (%s)")
-        try:
-            inputs = self.sum_inputs(op)
-        except _Reject as exc:
-            raise _Reject(changed % exc if pre else str(exc)) from None
-        if self.summariser is None:
-            raise _Reject("no summariser available")
-        if pre is None or pre[0] != inputs:  # same blocks give the same rendered texts (blocks are immutable)
-            raise _Reject(changed % "no summary was prepared for the current state")
-        r, c, _, replace_texts = inputs
-        if pre[2]:
-            raise _Reject(pre[2])
-        text = pre[1]
-        text = text.strip() if isinstance(text, str) else ""
-        if not text:
-            raise _Reject("summariser returned no text")
-        suffix = " [sources: %s]" % ", ".join(_name(b) for b in r)
-        if len(text) + len(suffix) >= sum(len(t) for t in replace_texts):
-            raise _Reject("summary (%d characters) is not shorter than its sources (%d characters)"
-                          % (len(text) + len(suffix), sum(len(t) for t in replace_texts)))
-        new = self.tx.new_block(self.take("summary"), text, op_id)
-        for i, b in enumerate(r):
-            self.tx.add_edge(new, b, "summary", i, op_id)
-            self.tx.set_state(b, "summarized", new, op_id)
-        for i, b in enumerate(c):
-            self.tx.add_edge(new, b, "context", i, op_id)
-        self.replace_in_frontier(r, new)
-        return new, None, ""
-
     def drop(self, op, op_id):
         try:
             ids = self.check_removable(self.resolve(op.ids, True, "DRP"), "DRP")
@@ -698,15 +624,15 @@ def _parsed(op):
 
 
 def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=(), is_real_user=None,
-              summariser=None, max_ids=DEFAULT_LIMITS.max_ids,
+              max_ids=DEFAULT_LIMITS.max_ids,
               room_chars=None, loaded_to_frontier=True, complete_pairs=False, chars_per_token=4,
               search_max_hits=10, search_summary_chars=300, index_budget=3.0, now=None):
     """Apply parsed ops (output of ``ops_parser.parse_ops``, :class:`LineError` entries included) in order, in one
     transaction; returns one :class:`OpResult` per entry. Every entry is logged in ``ops``.
 
     ``protected``: block numbers that must not be folded, summarized or dropped. ``is_real_user``: callable
-    ``block number -> bool`` (or a set) telling real user messages from injected ones. ``summariser``:
-    ``f(context_texts, replace_texts, focus) -> str``. ``max_ids``: limit on blocks after range resolution.
+    ``block number -> bool`` (or a set) telling real user messages from injected ones. ``max_ids``:
+    limit on blocks after range resolution.
     ``room_chars``: room left before the cleanup line, the only LOD limit (None = no limit; ticket 1020 removed the per-call
     limit); sizes are rendered characters. ``now``: epoch seconds anchoring the SRC ``now:`` line and the display of resolved bounds; the SRC bounds themselves are
     resolved by the parser (``parse_ops(..., now=...)``). Tests inject both with the same fixed clock.
@@ -719,27 +645,19 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
     rolls the whole call back.
     """
     results = []
-    kinds = {"FLD": "fold", "SUM": "summary", "LOD": "loaded"}
+    kinds = {"FLD": "fold", "LOD": "loaded"}
     wanted = [kinds[o.code] for o in ops if not isinstance(o, LineError) and o.code in kinds]
     # step a: fix the numbers for good before anything is written (see tree_store docstring)
     numbers = [n for n, _ in store.reserve(session, [(k, None, None, None) for k in wanted])] if wanted else []
     pool = {k: [n for n, w in zip(numbers, wanted) if w == k] for k in kinds.values()}
-    presums = {}
     src_pending = 0
     if any(isinstance(o, SrcOp) for o in ops):  # before the transaction: no write lock while old blocks are indexed
         store.index_pending(index_budget)
         src_pending = store.unindexed_count()
-    if summariser is not None:  # summariser calls run before the transaction: no write lock while the LLM works
-        start = _Call(store, None, session, store.frontier(session), protected, is_real_user, summariser, max_ids,
-                      room_chars, pool, chars_per_token=chars_per_token)
-        for op in ops:
-            if isinstance(op, SumOp):
-                pre = start.presummarize(op)
-                if pre:
-                    presums[id(op)] = pre
     with store.transaction(numbers) as tx:
-        call = _Call(store, tx, session, store.frontier(session), protected, is_real_user, summariser, max_ids,
-                     room_chars, pool, presums, loaded_to_frontier, complete_pairs, chars_per_token, now=now)
+        call = _Call(store, tx, session, store.frontier(session), protected, is_real_user,
+                     max_ids, room_chars, pool, loaded_to_frontier, complete_pairs,
+                     chars_per_token, now=now)
         call.search_cfg = {"max_hits": search_max_hits, "summary_chars": search_summary_chars}
         call.src_pending = src_pending
         fill = store._fill(call.frontier)
@@ -753,7 +671,7 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
                 parsed = _parsed(op)
                 res = OpResult(op.line_no, op.raw, op.code, "applied")
                 call.last_loaded = None
-                handler = {"FLD": call.fold, "LOD": call.load, "DRP": call.drop, "SUM": call.summarize,
+                handler = {"FLD": call.fold, "LOD": call.load, "DRP": call.drop,
                            "SRC": call.search}[op.code]
                 try:
                     res.new_block, res.content, res.reason = handler(op, op_id)

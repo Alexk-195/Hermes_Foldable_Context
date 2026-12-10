@@ -23,13 +23,13 @@ assistant_reply``), so it would stay a difference forever.
 2. only when the context is above the emergency line, or the call is a manual ``/compress`` or a provider-proven
    overflow: fold the oldest unprotected blocks in sections (one per turn, split so that one summary call fits the model)
    into inner nodes (author ``emergency_compress``, through :func:`tree_ops.apply_ops`, so every fold is an ``ops`` row,
-   edges and a block file). Ticket 1024: a section becomes a ``summary`` node (SUM; text from the summariser, see
-   :mod:`emergency`, written before and outside any database write); without a text (no summariser, budget used up, call
-   failed or timed out, summary not shorter than its sources) it becomes a ``fold`` node whose stub lists the headlines of its
+   edges and a block file). Ticket 1140: a section becomes a ``fold`` node whose text is the summariser's text
+   (:mod:`emergency`, written before and outside any database write); without a text (no summariser, budget used up, call
+   failed or timed out, text not shorter than its sources) it becomes a ``fold`` node whose stub lists the headlines of its
    children (:mod:`headlines`), so the ladder always shrinks;
 3. protection rules are the ones of ``context_ops`` plus the first real user message (the task; ``emergency.keep_task``), and
    a tool call is never separated from its results;
-4. still too big: group-fold the oldest stubs and summaries (a summary of summaries, or a headline list).
+4. still too big: group-fold the oldest stubs and summaries (a fold of folds, or a headline list).
 
 It stops when the fold-aware size is at the target (``emergency_target`` of the window) and the stored list is at
 least ``MIN_SHRINK`` smaller. Hermes' own progress rule (``turn_context.compression_made_progress``, overflow scoring
@@ -44,7 +44,7 @@ try:
     from . import block_id, emergency
     from .message_blocks import (call_ids, content_text, is_stub_row, leaf_text, message_uid, protected_blocks,
                                  real_user_blocks, register_messages, stub_block, stub_uid)
-    from .ops_parser import FoldOp, SumOp
+    from .ops_parser import FoldOp
     from .settings import DEFAULTS
     from .tree_ops import apply_ops
     from .tree_store import span
@@ -53,7 +53,7 @@ except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import emergency
     from message_blocks import (call_ids, content_text, is_stub_row, leaf_text, message_uid, protected_blocks,
                                 real_user_blocks, register_messages, stub_block, stub_uid)
-    from ops_parser import FoldOp, SumOp
+    from ops_parser import FoldOp
     from settings import DEFAULTS
     from tree_ops import apply_ops
     from tree_store import span
@@ -447,8 +447,8 @@ def _fold_round(store, session, state, protected, turn, is_real_user, summaries,
 
 
 def _fold_runs(store, session, state, pos, runs, protected, turn, is_real_user, summaries, leaf):
-    """One inner node per run: a summary (SUM through ``apply_ops``, text from the summariser, run outside any database lock)
-    or, without a usable text, a fold with the headline stub. A run whose stub or summary would not be smaller is skipped."""
+    """One inner node per run: an LLM-written summary as a FLD through ``apply_ops`` (text from the summariser, run outside any
+    database lock), or, without a usable text, a fold with the headline stub. A run whose stub or summary would not be smaller is skipped."""
     sizes = [sum(len(state.nodes[pos[b]].text) for b in run) for run in runs]
     task = summaries.task if summaries.task in pos and summaries.task in state.frontier else None
     background = [state.nodes[pos[task]].text] if task is not None and len(state.nodes[pos[task]].text) <= 4000 else []
@@ -466,13 +466,16 @@ def _fold_runs(store, session, state, pos, runs, protected, turn, is_real_user, 
                 extra = emergency.tools_line(store, run)
                 if extra:
                     summary = summary + "\n" + extra
-            res = _apply_summary(store, session, run, summary, [task] if background else [], turn, protected,
-                                 is_real_user, [state.nodes[pos[b]].text for b in run])
-            if res.status == "applied":
+            res = _apply_fold_text(store, session, run, summary, turn, protected, is_real_user,
+                                   [state.nodes[pos[b]].text for b in run])
+            if res is not None and res.status == "applied":
                 made += 1
                 summaries.stats["summaries"] += 1
                 continue
-            log.warning("emergency summary rejected (%s); headline stub instead", res.reason)
+            if res is None:
+                log.warning("emergency summary missing or not shorter than its sources; headline stub instead")
+            else:
+                log.warning("emergency summary rejected (%s); headline stub instead", res.reason)
         stub = (emergency.headline_stub if leaf else emergency.group_headline_stub)(store, run, sizes[i])
         if stub is None or len(stub) + 40 >= sizes[i]:
             continue  # the stub would not be smaller than what it replaces
@@ -485,14 +488,13 @@ def _fold_runs(store, session, state, pos, runs, protected, turn, is_real_user, 
     return made
 
 
-def _apply_summary(store, session, run, text, context, turn, protected, is_real_user, replace_texts):
-    """One SUM through ``tree_ops`` with the already written ``text`` (author ``emergency_compress``): the engine lists the
-    sources and rejects a summary that is not shorter than its sources."""
-    raw = "SUM %sr=%s emergency summary" % ("c=%s " % span(context) if context else "", span(run))
-    op = SumOp(1, raw, list(run), list(context), "emergency summary")
-    [res] = apply_ops(store, session, [op], author="emergency_compress", turn=turn, protected=protected,
-                      is_real_user=is_real_user, max_ids=10 ** 6, summariser=lambda c, r, focus: text)
-    return res
+def _apply_fold_text(store, session, run, text, turn, protected, is_real_user, replace_texts):
+    """One generated FLD (author ``emergency_compress``) with the already written text; None when the text is missing or not
+    shorter than its sources. The fold edges and the folded state carry the ladder output."""
+    text = text.strip() if isinstance(text, str) else ""
+    if not text or len(text) >= sum(len(t) for t in replace_texts):
+        return None
+    return _apply_fold(store, session, run, text, turn, protected, is_real_user)
 
 
 def foldable(store, session, messages, *, config, is_real_user, known=None, rendered=None):

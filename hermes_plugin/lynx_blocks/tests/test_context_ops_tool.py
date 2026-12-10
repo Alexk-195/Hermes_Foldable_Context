@@ -1,4 +1,4 @@
-# @file_purpose End-to-end tests of run_context_ops on a fake conversation: FLD LOD DRP SUM with a fake summariser, protection, split pairs, typo and unknown IDs, LOD content once, fill level, op log
+# @file_purpose End-to-end tests of run_context_ops on a fake conversation: FLD LOD DRP with a fake summariser, protection, split pairs, typo and unknown IDs, LOD content once, fill level, op log
 # @keywords test_context_ops_tool run_context_ops EngineConfig stub_summariser fill_line protection keep_users keep_pairs LOD once tool result leaf fake summariser room cleanup_fraction
 import json
 
@@ -18,10 +18,6 @@ def store(lynx_blocks_db):
     return Store()
 
 
-def fake_sum(context_texts, replace_texts, focus):
-    return "short [%s]" % focus
-
-
 class Session:
     """A fake agent loop: request() is what select_context renders, ops() runs a context_ops call and, like Hermes,
     appends the call row and its tool result row to the conversation."""
@@ -38,7 +34,6 @@ class Session:
         return [block_id.encode(by[r["message_uid"]]) for r in rows]
 
     def ops(self, text, **kw):
-        kw.setdefault("summariser", fake_sum)
         a = self.conv.assistant("", tool_calls=[{"id": "ops%d" % len(self.conv.rows), "type": "function", "function": {
             "name": "context_ops", "arguments": json.dumps({"ops": text})}}])
         out = run_context_ops(self.store, S, {"ops": text}, self.conv.clones(), config=self.cfg,
@@ -64,7 +59,7 @@ def test_schema_is_short_and_names_the_codes():
     desc = TOOL_SCHEMA["description"]
     assert TOOL_SCHEMA["name"] == "context_ops" and TOOL_SCHEMA["parameters"]["required"] == ["ops"]
     assert len(desc) < 1700  # was 1450; SRC and the DRP hint (ticket 1110) added about 250
-    for word in ("B-x:<from>-<to>", "replace=", "cleanup line", "FLD", "LOD", "DRP", "SUM", "..", "u=", "optional", "Protection"):
+    for word in ("B-x:<from>-<to>", "replace=", "cleanup line", "FLD", "LOD", "DRP", "..", "u=", "optional", "Protection"):
         assert word in desc
 
 
@@ -215,35 +210,6 @@ def test_drp_stub_and_originals_with_or_without_user_request(store):
     assert "not a real user message" in out
     assert not any(str(m.get("content")).startswith("[%s]" % un[0]) for m in s.request())  # gone, the file stays
     assert store.info(block_id.decode(un[0])) is not None
-
-
-def test_sum_with_fake_summariser_and_stub_and_rejections(store):
-    s = Session(store)
-    pairs = big(s)
-    a, t = s.names([pairs[2][0], pairs[4][1]])
-    seen = {}
-
-    def summariser(context, replace, focus):
-        seen.update(context=context, replace=replace, focus=focus)
-        return "tiny summary"
-
-    ctx = s.names([s.conv.rows[0]])[0]
-    out = s.ops("SUM c=%s r=%s..%s keep names" % (ctx, a, t), summariser=summariser)
-    assert "line 1 SUM applied (new block B-" in out
-    assert seen["focus"] == "keep names" and seen["context"][0].startswith("[%s]" % ctx) and len(seen["replace"]) == 6
-    req = s.request()
-    node = next(m for m in req if "tiny summary" in str(m.get("content")))
-    assert node["role"] == "user" and "[sources: " in node["content"]
-    # no summariser: clear reason; the stub is opt in
-    a2, t2 = s.names([pairs[5][0], pairs[5][1]])
-    assert "no summariser available" in s.ops("SUM r=%s..%s x" % (a2, t2), summariser=None)
-    s.cfg.sum_stub = True
-    out = s.ops("SUM r=%s..%s x" % (a2, t2), summariser=None)
-    assert "line 1 SUM applied" in out
-    assert stub_summariser([], ["a" * 100], "")[:20] == "Summary (stub, no LL"
-    # a summary that is not shorter is rejected
-    a3, t3 = s.names([pairs[6][0], pairs[6][1]])
-    assert "not shorter" in s.ops("SUM r=%s..%s x" % (a3, t3), summariser=lambda c, r, f: "x" * 5000)
 
 
 def test_load_room_before_the_cleanup_line_is_the_only_limit(store):

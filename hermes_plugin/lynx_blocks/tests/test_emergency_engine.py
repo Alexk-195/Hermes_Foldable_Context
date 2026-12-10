@@ -46,7 +46,7 @@ def start(eng, conv):
     eng.select_context(conv.request(), conversation_messages=conv.rows)
 
 
-def test_compress_ladder_writes_summary_nodes_and_sum_usage_rows():
+def test_compress_ladder_writes_fold_nodes_and_fld_usage_rows():
     calls = []
 
     def summariser(context, replace, focus, timeout=None):
@@ -61,7 +61,7 @@ def test_compress_ladder_writes_summary_nodes_and_sum_usage_rows():
     assert stubs and all("SUMMARY: decisions" in r["content"] for r in stubs)
     assert calls and all(t and t <= 90 for _, _, t in calls)  # the timeout is what is left of the budget (<= 90 s)
     ops = [o for o in eng.store().op_log(SID) if o["author"] == "emergency_compress"]
-    assert ops and {o["code"] for o in ops} == {"SUM"}
+    assert ops and {o["code"] for o in ops} == {"FLD"}
     assert out[0]["content"].startswith("TASK: refactor")  # the task stays
 
 

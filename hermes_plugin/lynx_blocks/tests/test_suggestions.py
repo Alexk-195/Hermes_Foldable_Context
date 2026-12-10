@@ -1,4 +1,4 @@
-# @file_purpose Tests of ticket 1100: rejected FLD/DRP/SUM ops name a replacement line that is accepted when sent next
+# @file_purpose Tests of ticket 1100: rejected FLD/DRP ops name a replacement line that is accepted when sent next
 # @keywords test_suggestions suggestion did you mean nearest visible IDs trimmed range protected sub-range whole tool pairs round trip decode_unchecked wrong check character line_error
 import re
 
@@ -163,11 +163,11 @@ def test_suggestion_after_typo_and_protection_together(store):
     round_trip(store, res, protected=prot)
 
 
-def test_sum_suggestion(store):
+def test_drop_suggestion(store):
     ids = leaves(store, 5)
     prot = {ids[4]: "protected"}
-    res = run(store, "SUM r=%s..%s focus" % (E(ids[1]), E(ids[4])), protected=prot, summariser=lambda c, r, f: "s")
-    assert suggestion(res) == "SUM r=%s..%s focus" % (E(ids[1]), E(ids[3]))
+    res = run(store, "DRP %s..%s" % (E(ids[1]), E(ids[4])), protected=prot)
+    assert suggestion(res) == "DRP %s..%s" % (E(ids[1]), E(ids[3]))
 
 
 # ---- case 4: tool pairs

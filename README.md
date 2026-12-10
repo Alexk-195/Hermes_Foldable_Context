@@ -4,7 +4,7 @@ The agent is in charge of its own memory. By default no outside process rewrites
 
 The idea of a model managing its own context is not new: MemGPT/Letta, AgentFold, Context-Folding and Anthropic's context editing go in similar directions (see the related-work section of the paper). HFC's part is a lossless, addressable and searchable block store behind model-driven folding, integrated into the Hermes Agent harness. The results so far are observations from live runs with one small model, not a controlled evaluation.
 
-HFC is a Hermes Agent `ContextEngine` plugin (implemented as `hermes_plugin/lynx_blocks/`) that keeps conversation knowledge in a persistent, traceable tree. The active context is the tree frontier: `FLD` folds blocks into stubs, `SUM` creates summaries, `LOD` restores blocks, and `DRP` removes them from active context without deleting them.
+HFC is a Hermes Agent `ContextEngine` plugin (implemented as `hermes_plugin/lynx_blocks/`) that keeps conversation knowledge in a persistent, traceable tree. The active context is the tree frontier: `FLD` folds blocks into stubs, `LOD` restores blocks, and `DRP` removes them from active context without deleting them.
 
 The main model applies operations immediately through the `context_ops` tool. Block content is stored in read-only Markdown files; SQLite stores IDs, metadata, references, and the operation log.
 
@@ -16,19 +16,18 @@ Tooling: `./context.py` prints the project overview for agents (see `CLAUDE.md`)
 
 A long-running agent session accumulates tool results, file reads and reasoning until the context window is full. The standard remedy — automatic compaction by a separate model call — is lossy and untraceable: the summary is written without knowing what the next turn needs, and the original facts are gone afterwards.
 
-HFC takes the opposite approach: the model edits its own context. The context sent at every request is the frontier of a persistent, append-only tree of *knowledge blocks*. Leaves are the original messages (user, assistant, tool). Inner nodes are fold stubs and summaries over their children. The model moves the frontier with short line-based operations on a `context_ops` tool:
+HFC takes the opposite approach: the model edits its own context. The context sent at every request is the frontier of a persistent, append-only tree of *knowledge blocks*. Leaves are the original messages (user, assistant, tool). Inner nodes are fold stubs over their children. The model moves the frontier with short line-based operations on a `context_ops` tool:
 
 - `FLD <ids> <stub>` — fold blocks into a short stub (about 500 chars)
 - `LOD <ids>` — load folded content back (whole blocks or line ranges)
 - `DRP <ids> [u=<user ID>]` — drop blocks from the context; nothing is erased, dropped blocks stay loadable
-- `SUM [c=<ids>] r=<ids> [focus]` — summarise blocks with an LLM call
 - `SRC <query>` — full-text search (SQLite FTS5) over all blocks, with optional time range
 
 ![The block tree and one request rendered from it](docs/figures/fig1_block_tree.svg)
 
-![The operations of context_ops](docs/figures/fig2_four_ops.svg)
+![The operations of context_ops](docs/figures/fig2_ops.svg)
 
-Nothing is ever deleted: folds and summaries move the frontier up the tree, loads bring content back down, and every operation, applied or rejected, is recorded. The tree lives in SQLite with read-only content files; block IDs are typo-safe (Crockford Base32 with a Luhn mod-32 check). Because rendering is deterministic, the prompt cache keeps working across turns.
+Nothing is ever deleted: folds move the frontier up the tree, loads bring content back down, and every operation, applied or rejected, is recorded. The tree lives in SQLite with read-only content files; block IDs are typo-safe (Crockford Base32 with a Luhn mod-32 check). Because rendering is deterministic, the prompt cache keeps working across turns.
 
 Fill-level machinery keeps a session alive inside tool loops: a cleanup request (appended to the user message at turn start, or as a trailing request-only message in a tool loop) asks the model to fold when fill ≥ 50 %, and an emergency fold folds the oldest unprotected blocks when fill > 90 %, back to a 50 % target.
 

@@ -91,12 +91,12 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `protect_pairs` | `LYNX_BLOCKS_PROTECT_PAIRS` | `3` | Newest tool pairs of the running turn protected from edits. |
 | `chars_per_token` | `LYNX_BLOCKS_CHARS_PER_TOKEN` | `4` | Characters per token in the engine's own fill estimate. |
 | `id_style` | `LYNX_BLOCKS_ID_STYLE` | `tools_only` | Where block IDs are rendered (ticket 1023): `tools_only` (user and tool messages, stubs, summaries; none on assistant messages), `prefix` (start of every message), `suffix` (line `⟦B-x⟧` after every message). |
-| `sum.model` | `LYNX_BLOCKS_SUM_MODEL` | main model | Model used for `SUM`; an override requires `allow_model_override`. |
-| `sum.provider` | `LYNX_BLOCKS_SUM_PROVIDER` | main provider | Provider used for `SUM`. |
-| `sum.timeout` | `LYNX_BLOCKS_SUM_TIMEOUT` | `120` seconds | `SUM` call timeout. |
-| `sum.max_tokens` | `LYNX_BLOCKS_SUM_MAX_TOKENS` | `8000` | Maximum `SUM` output tokens (reasoning included; sized for mandatory-reasoning models, ticket 1035). |
-| `sum.stub` | `LYNX_BLOCKS_SUM_STUB` | `false` | Use the development placeholder summariser. |
-| `emergency.summaries` | `LYNX_BLOCKS_EMERGENCY_SUMMARIES` | `true` | Emergency folds are summaries written by the `sum` model; `false` = headline stubs only. |
+| `sum.model` | `LYNX_BLOCKS_SUM_MODEL` | main model | Model used by the emergency ladder's summariser; an override requires `allow_model_override`. |
+| `sum.provider` | `LYNX_BLOCKS_SUM_PROVIDER` | main provider | Provider used by the emergency-ladder summariser. |
+| `sum.timeout` | `LYNX_BLOCKS_SUM_TIMEOUT` | `120` seconds | Timeout of one summariser call. |
+| `sum.max_tokens` | `LYNX_BLOCKS_SUM_MAX_TOKENS` | `8000` | Maximum output tokens of one summariser call (reasoning included; sized for mandatory-reasoning models, ticket 1035). |
+| `sum.stub` | `LYNX_BLOCKS_SUM_STUB` | `false` | Use the development placeholder summariser instead of a real model call. |
+| `emergency.summaries` | `LYNX_BLOCKS_EMERGENCY_SUMMARIES` | `true` | Emergency folds are fold nodes written by the summariser model; `false` = headline stubs only. |
 | `emergency.time_budget` | `LYNX_BLOCKS_EMERGENCY_TIME_BUDGET` | `90` seconds | All summary calls of one `compress()` (also capped at 80 % of Hermes' `compression.context_timeout_seconds`); sections without a summary get headline stubs. |
 | `emergency.loop_budget` | `LYNX_BLOCKS_EMERGENCY_LOOP_BUDGET` | `30` seconds | Longest a fold inside a tool loop waits for summaries before a request; `0` = headline stubs at once. |
 | `emergency.chunk_tokens` | `LYNX_BLOCKS_EMERGENCY_CHUNK_TOKENS` | `30000` | Largest input of one summary call (also at most 40 % of the window); bigger sections are split. |

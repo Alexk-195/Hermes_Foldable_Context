@@ -1,5 +1,5 @@
 % @file_purpose LaTeX source of the HFC paper (the method implemented in tickets 1000-1050); built to lynx_blocks.pdf with latexmk -pdf
-% @keywords HFC lynx_blocks knowledge blocks context_ops FLD LOD DRP SUM Hermes ContextEngine agent context compaction tree frontier fold stub summary abstract evaluation
+% @keywords HFC lynx_blocks knowledge blocks context_ops FLD LOD DRP Hermes ContextEngine agent context compaction tree frontier fold stub summary abstract evaluation
 \documentclass[11pt,a4paper]{article}
 \usepackage[margin=2.4cm]{geometry}
 \usepackage[T1]{fontenc}
@@ -45,7 +45,7 @@ lossy compaction by a separate model call --- throws away exactly the structure 
 trace of what was removed. We present \emph{Hermes Foldable Context (HFC)}, a context engine for the Hermes Agent harness in
 which the model edits its own context through a small tool, \texttt{context\_ops}, using short line-based
 operations on a persistent, append-only tree of \emph{knowledge blocks}. Nothing is ever deleted: folds and
-summaries move the context frontier up the tree, loads bring content back down, and every operation, applied
+folds move the context frontier up the tree, loads bring content back down, and every operation, applied
 or rejected, is recorded. The tree lives in SQLite with read-only content files; block IDs are typo-safe.
 We describe the method, the DSL, the storage invariants, the rendering and protection rules, and the emergency
 machinery (fill-level notices, in-loop folds, abstracts of large leaves) that keeps a session alive inside tool
@@ -76,10 +76,10 @@ summary replaced, and the individual facts are unrecoverable afterwards.
 
 The idea behind HFC is different: \emph{the model edits its own context}. The context given to the
 model at every request is the \emph{frontier} of a persistent tree of knowledge blocks. Leaves are the
-original messages (user, assistant, tool). Inner nodes are fold stubs and summaries over their children.
+original messages (user, assistant, tool). Inner nodes are fold stubs over their children.
 The model moves the frontier with short operations on a \texttt{context\_ops} tool: fold blocks into a stub
-(\texttt{FLD}), load content back (\texttt{LOD}), drop a block from the context (\texttt{DRP}), or summarise
-blocks (\texttt{SUM}). Operations are executed immediately and recorded, applied or rejected. Nothing is ever
+(\texttt{FLD}), load content back (\texttt{LOD}), drop a block from the context (\texttt{DRP}), or search all
+stored blocks (\texttt{SRC}). Operations are executed immediately and recorded, applied or rejected. Nothing is ever
 deleted from the store; a dropped block stays loadable. The engine that decides what is shown and what is
 stored is a Hermes Agent \emph{ContextEngine} plugin, so the mechanism is swappable and the host harness
 remains in charge of everything else (provider calls, tools, sessions, cache policy). The plugin does need a
@@ -152,7 +152,7 @@ Overlaps in keeping the originals and showing a reduced view; differs in that th
 harness policy, not operations the model addresses to individual blocks.
 \item \emph{Claude Code and Codex auto-compaction}~\cite{claudecode,codexcli}: near the window limit (or on a
 manual command) the harness replaces the history by a model-written summary. This is the standard
-remedy HFC argues against in the introduction; HFC's emergency summaries overlap with it, with the
+remedy HFC argues against in the introduction; HFC's emergency folds overlap with it, with the
 difference that sources stay loadable.
 \item \emph{Hermes Agent and opencode compaction} (tickets 1002, 1003): the same summarisation approach in
 the two harnesses we analysed most closely; Hermes' compressor also prunes old tool results by rule.
@@ -161,7 +161,7 @@ and summarisation, a persistent store, and tools with which an agent writes and 
 memories. Overlaps with \texttt{SRC} and with the idea of memory as tool calls; differs in that it stores
 extracted memories, not a lossless tree of the transcript.
 \item \emph{AgentFold, Context-Folding}~\cite{agentfold,contextfolding}: research systems in which the model
-folds its own history. \emph{Overlap strongly} with \texttt{FLD} and \texttt{SUM}; they are trained for it and
+folds its own history. \emph{Overlap strongly} with \texttt{FLD}; they are trained for it and
 evaluated on benchmarks, HFC is neither.
 \end{itemize}
 We describe these systems from their public documentation and papers as we understand them; none of them
@@ -227,10 +227,10 @@ any non-determinism breaks the prompt cache on every turn (ticket 1001).
 The default compaction strategy in all surveyed harnesses is summarisation: a model call rewrites the
 history, the originals are archived or discarded, and the session continues from the summary. This is simple
 and robust, and it is what HFC uses as a \emph{fallback} inside its emergency folds (headline
-stubs) and as a first-class operation (\texttt{SUM}). The differences are: summaries in HFC are
+stubs) and as fold nodes written by the summariser. The differences are: HFC fold nodes are
 \emph{blocks in a tree} with explicit source edges, not replacements without provenance; the model decides
-\emph{what} to summarise and \emph{when}; and the originals are never deleted, so a summary can always be
-checked or expanded. The work in Section~\ref{sec:priorart} covers model-directed folding and self-managed
+\emph{what} the emergency ladder touches \emph{when}; and the originals are never deleted, so a fold
+node can always be checked or expanded. The work in Section~\ref{sec:priorart} covers model-directed folding and self-managed
 memory; the combination of line-based, immediate, recorded operations with a lossless persistent block tree
 inside an existing harness is the part we did not find elsewhere, and we have not searched exhaustively.
 
@@ -241,24 +241,22 @@ inside an existing harness is the part we did not find elsewhere, and we have no
 
 A \emph{knowledge block} is an immutable unit of content with a machine-wide unique ID. Blocks have a
 \emph{kind}: \texttt{leaf} (an original message: user, assistant, tool), \texttt{fold} (a stub over children,
-created by \texttt{FLD} or by the emergency ladder), \texttt{summary} (a model-written summary over children,
-created by \texttt{SUM}), \texttt{loaded} (a load result materialised by \texttt{LOD}), and \texttt{abstract}
+created by \texttt{FLD} or by the emergency ladder), \texttt{loaded} (a load result materialised by \texttt{LOD}), and \texttt{abstract}
 (a model-written abstract of one large leaf, created by a background worker). Edges record provenance:
-\texttt{fold} (stub over children), \texttt{summary} (summary over sources), \texttt{context} (extra
-read-only background blocks of a \texttt{SUM} call), \texttt{loaded\_from} (loaded block to its source),
+\texttt{fold} (stub over children), \texttt{loaded\_from} (loaded block to its source),
 \texttt{authorised\_by} (an op authorising a structural change), and \texttt{abstract\_of} (abstract to its
 leaf). The context shown to the model at each request is the \emph{frontier} of this tree: the set of
-visible blocks. \texttt{FLD} and \texttt{SUM} move the frontier up the tree; \texttt{LOD} brings content back
+visible blocks. \texttt{FLD} moves the frontier up the tree; \texttt{LOD} brings content back
 down as \texttt{loaded} blocks; \texttt{DRP} removes a block from the frontier (marked \texttt{dropped} in
 the store, never erased). The frontier is versioned per operation, so every state of the context can be
 reconstructed.
 
-Figure~\ref{fig:tree} shows a small tree before and after a \texttt{FLD} and a \texttt{SUM}.
+Figure~\ref{fig:tree} shows a small tree before and after a \texttt{FLD}.
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\textwidth]{fig1_block_tree.pdf}
-\caption{The stored, append-only block tree (leaves, FLD nodes, a SUM node; frontier blocks in bold outline) and the request \texttt{select\_context} renders from the frontier (system prompt with the fixed HFC block, visible blocks in full, summaries as a short user message), without rewriting stored blocks. Source: \texttt{docs/figures/fig1\_block\_tree.svg}.}
+\caption{The stored, append-only block tree (leaves and FLD nodes; frontier blocks in bold outline) and the request \texttt{select\_context} renders from the frontier (system prompt with the fixed HFC block, visible blocks in full, stubs as short user messages), without rewriting stored blocks. Source: \texttt{docs/figures/fig1\_block\_tree.svg}.}
 \label{fig:tree}
 \end{figure}
 
@@ -284,9 +282,6 @@ ranges \texttt{B-x:<from>-<to>} / \texttt{B-x:<from>-}. A range already in the c
 \texttt{replace=} (alias \texttt{r=}) drops the old copy in the same op. \\
 \texttt{DRP} & \texttt{ids [u=id]} & Remove blocks from the context, e.g. the candidates of a search once its result is written down. \texttt{u=} marks a block the user asked
 to forget; it only records the request. Every drop leaves no trace in the context (the result names the IDs only); a dropped block stays loadable by its ID and findable with \texttt{SRC}. Tool call and result must be handled together. \\
-\texttt{SUM} & \texttt{r=ids [c=ids] [focus]} & Summarise the \texttt{r=} blocks with the SUM model; the
-optional \texttt{c=} blocks are read as background only. The summary replaces the sources on the frontier and
-is appended with the source IDs. \\
 \texttt{SRC} & \texttt{[s=here] words} & Full-text search over the stored blocks (read only). \\
 \bottomrule
 \end{tabular}
@@ -297,20 +292,20 @@ three-letter codes; IDs only, no paths or content selectors.}
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\textwidth]{fig2_four_ops.pdf}
-\caption{The \texttt{context\_ops} operations as before/after pictures of blocks: \texttt{FLD} folds blocks into a stub, \texttt{LOD} loads content back (shown in the tool result), \texttt{DRP} drops blocks from the context without a trace, \texttt{SUM} replaces the sources with a summary that records them; plus the read-only full-text search \texttt{SRC} with schematic hit lines. Source: \texttt{docs/figures/fig2\_four\_ops.svg}.}
+\includegraphics[width=\textwidth]{fig2_ops.pdf}
+\caption{The \texttt{context\_ops} operations as before/after pictures of blocks: \texttt{FLD} folds blocks into a stub, \texttt{LOD} loads content back (shown in the tool result), \texttt{DRP} drops blocks from the context without a trace; plus the read-only full-text search \texttt{SRC} with schematic hit lines. Source: \texttt{docs/figures/fig2\_ops.svg}.}
 \label{fig:ops}
 \end{figure}
 
-\paragraph{Search (\texttt{SRC}).} Folded, summarised or dropped knowledge stays findable: \texttt{SRC <words>}
-searches an SQLite FTS5 index over the text of all leaf, fold, summary and abstract blocks of the database
+\paragraph{Search (\texttt{SRC}).} Folded or dropped knowledge stays findable: \texttt{SRC <words>}
+searches an SQLite FTS5 index over the text of all leaf, fold and abstract blocks of the database
 (\texttt{SRC s=here} only the current session). The index is contentless, its rowid is the block number and the
 text stays in the block files; it is filled when a block is written and, for older blocks, lazily by the first
 \texttt{SRC} within a time budget. The tokenizer is \texttt{unicode61 remove\_diacritics 2} with \texttt{porter}, so
 identifiers such as \texttt{fold\_for\_request} are found by their whole name and by their parts. Plain words are
 quoted and joined with AND, with an OR retry that the result announces; an exact literal match ranks before
 the \texttt{bm25} order. The result lists at most ten hits, each with block ID, kind and state, size, session,
-a summary (the abstract, a stub or summary text, or the headline), a match snippet, and whether the hit is
+a stub (the abstract, the fold stub text, or the headline), a match snippet, and whether the hit is
 already in the context or can be loaded with \texttt{LOD}, which also works across sessions. A block dropped on
 user request with \texttt{u=} is still found and loadable, but marked. \texttt{SRC} does not change the
 frontier; it is logged in the \texttt{ops} table. Ticket 1120 adds optional creation-time bounds
@@ -318,7 +313,7 @@ frontier; it is logged in the \texttt{ops} table. Ticket 1120 adds optional crea
 an empty-query listing mode of the newest blocks in a range, and a \texttt{now:} line in every result so the model
 always sees the current local date and the resolved bounds.
 
-Rejection messages are exact and actionable; examples observed live (ticket 1018):
+Rejection messages are exact and actionable; examples observed live (ticket 1018; \texttt{SUM} was removed later, ticket 1140):
 
 \begin{lstlisting}
 FLD ... rejected: B-TKZ, B-TMX: protected, cannot be changed
@@ -331,7 +326,7 @@ DRP B-5D1 u=B-5NG rejected: tool call and result must be handled together,
 \end{lstlisting}
 
 The protection rules (Section~\ref{sec:protection}) and the limits are enforced by the engine, not by the
-model's discipline: a protected block cannot be folded, dropped or summarised, whatever the model writes.
+model's discipline: a protected block cannot be folded or dropped, whatever the model writes.
 
 \subsection{Typo-safe block IDs}
 \label{sec:ids}
@@ -355,7 +350,7 @@ after the upgrade, files of this database's blocks are copied --- never moved --
 rejected ones, with their reasons), usage rows, commits and notices --- but no content. The database is the
 \emph{only} source of truth; engine instances keep no context state, so any process can reconstruct the
 frontier from the database alone. The schema enforces append-only behaviour with triggers: rows are never
-updated or deleted; state changes (folded, dropped, summarised) are new rows. Write order for a new block is:
+updated or deleted; state changes (folded or dropped) are new rows. Write order for a new block is:
 reserve the number, write the file, one short transaction for the rows. Ops are logged before and after
 execution, so a crash mid-op leaves a trace, never a half-written block visible on the frontier.
 
@@ -369,7 +364,7 @@ Five kinds of content cannot be edited by the model, enforced at op time (ticket
 \item the newest $K$ tool pairs of the running turn ($K=3$ by default, \texttt{protect\_pairs}) --- a tool
 call and its result are always handled together and never split;
 \item the \texttt{context\_ops} call in progress;
-\item a tool call and its result must be folded, dropped or summarised together or not at all.
+\item a tool call and its result must be folded or dropped together or not at all.
 \end{itemize}
 Rejection messages name the rule and the way out (ticket 1021), e.g.\ \texttt{protected as one of the last 3
 tool pairs of the running turn; fold them after more tool calls or in a later turn}.
@@ -395,7 +390,7 @@ Variant & Assistant outputs & Tool-call turns & Echo rate \\
 \bottomrule
 \end{tabular}
 \caption{Echo-rate measurement of the three ID renderings (ticket 1023). \texttt{tools\_only} renders IDs on
-user and tool messages, stubs and summaries, but not on assistant messages; it is the default since.}
+user and tool messages and stubs, but not on assistant messages; it is the default since.}
 \label{tab:echo}
 \end{table}
 
@@ -424,11 +419,11 @@ urgently each time (\texttt{reminder 1}, \texttt{URGENT ... Do not read or fetch
 the largest foldable blocks are listed in every notice (ticket 1022). Above the emergency line,
 \texttt{select\_context} folds the oldest unprotected units before each request is built --- inside tool
 loops, not only at turn start --- bringing the size back to \texttt{emergency\_target} (default 0.50)
-(ticket 1022). Emergency folds are summaries written by the SUM model where possible, with a deterministic
+(ticket 1022). Emergency folds are fold nodes written by the summariser where possible, with a deterministic
 headline-list stub as fallback; the first real user message (the task) is kept and passed as background to
-every summary call (ticket 1024). Large leaves ($>$ 5000 chars) get a model-written \emph{abstract} in the
-background after registration; stubs, notices, DRP results and emergency summary inputs use the abstract when
-present (ticket 1025). Budgets are sized for mandatory-reasoning models (tickets 1035/1036): SUM
+every summariser call (ticket 1024). Large leaves ($>$ 5000 chars) get a model-written \emph{abstract} in the
+background after registration; stubs, notices, DRP results and emergency fold inputs use the abstract when
+present (ticket 1025). Budgets are sized for mandatory-reasoning models (tickets 1035/1036): summariser
 \texttt{max\_tokens} 8000, abstract 4000, doubled after a no-text failure up to 16000; abstracts are capped
 at \texttt{abstract.max\_chars} (default 1500) with one shorten retry, then a cut at a sentence or line
 boundary.
@@ -525,7 +520,8 @@ long live run has been repeated with the fix. In the same session the first task
 by the emergency ladder, and after folding file reads the model read the same files again (one file three
 times). Recall after folds and a restart was correct (via \texttt{LOD} and Hermes' \texttt{session\_search}).
 \item \textbf{Operation rejection rate.} In that session 148 operations were logged: 47 folds by the emergency
-ladder (all applied) and 101 by the model, of which 63 were applied and 38 rejected (38\%). By kind (applied/rejected): \texttt{FLD} 31/3, \texttt{LOD} 23/11, \texttt{DRP} 3/12, \texttt{SUM} 6/10, plus 2 lines that did not parse. Some causes were removed later (the
+ladder (all applied) and 101 by the model, of which 63 were applied and 38 rejected (38\%). By kind (applied/rejected): \texttt{FLD} 31/3, \texttt{LOD} 23/11, \texttt{DRP} 3/12, \texttt{SUM} 6/10, plus 2 lines that did not parse. \texttt{SUM} (a model-requested summary
+replacing blocks) was removed from the model's operations afterwards (ticket 1140). Some causes were removed later (the
 per-call \texttt{LOD} limit, unclear protection messages, suggestions for rejected lines); the rate has not
 been measured again. Of the 78 applied folds, 47 came from the rule-based ladder and 31 from the model.
 \item \textbf{Cache reads, in context.} 92.4\% of the prompt tokens of that session were read from cache
@@ -560,7 +556,7 @@ HFC saves money.
 tool-call turns, two sessions; Table~\ref{tab:echo}). The prompt of these sessions told the model to fold
 each file with \texttt{context\_ops}, so ``addressing unharmed'' holds for instructed use only.
 \item \textbf{Abstracts on a reasoning model.} No-text failures (62 of 64 calls) were diagnosed as budget
-exhaustion by mandatory reasoning; budgets were sized for it (SUM 8000, abstract 4000, doubling after a
+exhaustion by mandatory reasoning; budgets were sized for it (summariser 8000, abstract 4000, doubling after a
 no-text failure, cap 16000) and abstracts are capped with one shorten retry. The fix was checked live on
 two blocks only.
 \item \textbf{Large blocks.} \texttt{LOD} has no per-call size cap and supports line ranges; its only limit
@@ -649,7 +645,7 @@ two blocks (tickets 1035/1036); the post-fix success rate over the 39+ pending l
 README, CONTRIBUTING and MEMORIES facts went with the requested file); 1026 lowered the damage (a DRP
 without \texttt{u=} stays loadable) but stubs still warn only via their headline list.
 \item \textbf{Emergency stubs are listings} when no summariser is available; recall then needs LOD of a
-large subtree or \texttt{session\_search}. In-loop summaries wait at most \texttt{loop\_budget} (30 s);
+large subtree or \texttt{session\_search}. In-loop emergency folds wait at most \texttt{loop\_budget} (30 s);
 sections without an answer get headline stubs, which are not upgraded later.
 \item \textbf{Review forks.} Hermes' background review forks each register 26--151 blocks and cost 3--5
 calls with 15--65k prompt tokens; the first request of a fork writes the whole prompt to cache. They share
@@ -664,8 +660,7 @@ first-user-message protection.
 a new database collided on low rowids with files of an older one (seen live in the 1042 smoke test). Since
 1033 each database has its own \texttt{<db stem>.blocks/} directory; the one-time migration copies only
 files whose size and hash match the database and never changes the shared folder.
-\item \textbf{Summary quality untested against a real provider} for emergency folds (ticket 1024); the
-summary prompt is the unchanged SUM prompt plus a focus text.
+\item \textbf{Summary quality untested against a real provider} for emergency folds (ticket 1024).
 \item \textbf{Overflow safety is delegated, not proven.} Hermes' overflow path calls our
 \texttt{compress()}; the engine always shrinks above the emergency line, but the interaction with Hermes'
 \texttt{compression\_exhausted} auto-reset has not been exercised live.
@@ -678,7 +673,7 @@ and the A/B measurement with and without the plugin.
 \label{sec:conclusion}
 
 HFC is a working implementation of lossless, model-addressable context folding: the context is the frontier
-of a persistent, traceable tree of knowledge blocks, the frontier moves up with folds and summaries, content
+of a persistent, traceable tree of knowledge blocks, the frontier moves up with folds, content
 comes back with loads, nothing is deleted, and every operation is recorded. It runs as a Hermes Agent
 ContextEngine plugin with a few small host hooks that are not upstream. The idea of a model managing its own
 context comes from earlier work (MemGPT, AgentFold, Context-Folding); our part is the lossless store and
@@ -733,7 +728,7 @@ overrides).
 \bibitem{t1021} Ticket 1021: \emph{Protection rejection messages name the rule}.
 \bibitem{t1022} Ticket 1022: \emph{Emergency brake inside tool loops; stepped notices}.
 \bibitem{t1023} Ticket 1023: \emph{ID rendering and echo-rate measurement} (\texttt{tools\_only} default).
-\bibitem{t1024} Ticket 1024: \emph{Emergency folds as summaries; headline stubs}.
+\bibitem{t1024} Ticket 1024: \emph{Emergency folds as fold nodes; headline stubs}.
 \bibitem{t1025} Ticket 1025: \emph{LLM abstracts for large leaves}.
 \bibitem{t1026} Ticket 1026: \emph{DRP always allowed; \texttt{u=} optional}.
 \bibitem{t1030} Ticket 1030: \emph{Stabilisation runs on Inkling 2 Small}.

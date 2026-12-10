@@ -16,7 +16,7 @@ state, only caches of immutable data (file content, rendered text of a block).
   exists): (a) the ``blocks`` row (metadata known up front) is inserted in its own short transaction and
   committed, which fixes the number; (b) the file is written (temp, fsync, mode 444, rename; an existing file is
   never overwritten); (c) one transaction writes ``block_files`` (size, hash, creating op), ``block_state``,
-  edges, frontier and ``ops`` rows. ``apply_ops`` reserves its numbers (one per FLD/SUM/LOD op) before its
+  edges, frontier and ``ops`` rows. ``apply_ops`` reserves its numbers (one per FLD/LOD op) before its
   transaction starts. A reserved number that is not used (rejected op, failed call) gets the state ``unused``
   and is never used again. A ``blocks`` row without ``block_files`` row and without state ``unused`` (crash
   between a and c) or whose file is missing is reported by :meth:`Store.find_broken`, never reused.
@@ -48,7 +48,8 @@ except ImportError:  # loaded as a top-level module (tests, loading by file path
 log = logging.getLogger("lynx_blocks.tree_store")
 
 BUSY_TIMEOUT_MS = 30000
-STRUCTURAL_EDGES = ("fold", "summary")  # parent -> children; the tree
+STRUCTURAL_EDGES = ("fold", "summary")  # parent -> children; the tree. "summary" (and kind summary, state summarized,
+# edge context below) are legacy: written by SUM until ticket 1140, never written now, kept so old databases still read
 SPAN_LIMIT = 4  # a stub lists up to this many sources; more are shown as ``B-first..B-last``
 
 SCHEMA = """
@@ -726,7 +727,7 @@ class Store:
             name, text = block_id.encode(bid), self.content(bid)
             if kind == "fold":
                 out = "[%s%s = FLD %s] %s" % (label, name, span(self.targets(bid, "fold")), text)
-            elif kind == "summary":
+            elif kind == "summary":  # legacy SUM node (before ticket 1140)
                 srcs = ", ".join(block_id.encode(i) for i in self.targets(bid, "summary"))
                 out = "[%s%s] %s [sources: %s]" % (label, name, text, srcs)
             else:
@@ -757,7 +758,7 @@ class Store:
     def log_usage(self, session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, rendered_size,
                   window_tokens=None, op_id=None, source="main", notice_chars=0):
         """Append one per-API-call metrics row. ``source``: ``main`` (a request of the agent) or ``sum`` (the
-        SUMMARIZE call; its ``prompt_tokens`` are the input tokens). ``window_tokens``: context window of the model;
+        summariser call; its ``prompt_tokens`` are the input tokens). ``window_tokens``: context window of the model;
         ``op_id``: newest op of the session when the row was written (the frontier the request was built from);
         ``notice_chars``: size of the request-only notice that was appended to the request (ticket 1070)."""
         with self.transaction() as tx:
@@ -768,7 +769,7 @@ class Store:
                  window_tokens, op_id, source, notice_chars or 0))
 
     def last_usage(self, session):
-        """The newest ``usage`` row of a request of the agent (not a SUM call) as a dict, or None."""
+        """The newest ``usage`` row of a request of the agent (not a summariser call) as a dict, or None."""
         row = self.conn.execute("SELECT * FROM usage WHERE session = ? AND source = 'main' ORDER BY id DESC LIMIT 1",
                                 (session,)).fetchone()
         return dict(row) if row else None

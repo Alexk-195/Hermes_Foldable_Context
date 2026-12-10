@@ -86,7 +86,7 @@
     <text x="522" y="344">a tool loop (emergency_in_loop); compress() uses the same ladder.</text>
     <text x="514" y="362">· Folds the oldest unprotected blocks, section by section, until</text>
     <text x="522" y="378">the fill is at the target.</text>
-    <text x="514" y="396">· A section becomes a summary (SUM model); without one, a stub</text>
+    <text x="514" y="396">· A section becomes a fold (written by the summariser); without one, a stub</text>
     <text x="522" y="412">that lists the headlines of its blocks.</text>
     <text x="514" y="430">· Kept: the current and the 2 previous real user messages, the last</text>
     <text x="522" y="446">3 tool pairs, and the first user message (the task).</text>

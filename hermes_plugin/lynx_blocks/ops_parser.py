@@ -1,5 +1,5 @@
-# @file_purpose Parser and syntax validation of the context_ops DSL string: FLD LOD DRP SUM lines to parsed ops or line errors
-# @keywords ops_parser parse_ops format_errors OpsLimits FoldOp LoadOp DropOp SumOp LineError context_ops DSL FOLD LOAD DROP SUMMARIZE SRC since= until= alias c= r= u= stub focus max_ops
+# @file_purpose Parser and syntax validation of the context_ops DSL string: FLD LOD DRP SRC lines to parsed ops or line errors
+# @keywords ops_parser parse_ops format_errors OpsLimits FoldOp LoadOp DropOp LineError context_ops DSL FOLD LOAD DROP SEARCH SRC since= until= alias u= stub max_ops
 """Parser for the ``context_ops`` tool argument (ticket 1013, grammar from ticket 1010 "Operations").
 
 Pure Python, no Hermes imports and no database access: whether a block exists, is protected, how large it is
@@ -12,7 +12,6 @@ an :class:`block_id.IdRange`, resolved against the context by ticket 1014)::
     LOD <ids> [r=<ids>]               load; <ids> may also hold line ranges B-x:<from>-<to> / B-x:<from>-;
                                       optional r= (alias replace=) drops the old copies in the same op (ticket 1020)
     DRP <ids> [u=<id>]                drop any unprotected block; optional u identifies the real user who requested it
-    SUM [c=<ids>] r=<ids> [<focus>]   summarize; r required, c optional, focus optional free text
     SRC [s=here|all] [since=<when>] [until=<when>] [<query>]
                                       full-text search over the stored blocks (ticket 1110); s=here = this session only;
                                       since/until bound the block creation time (ticket 1120). <when> is an absolute date
@@ -20,7 +19,7 @@ an :class:`block_id.IdRange`, resolved against the context by ticket 1014)::
                                       first, in any order, each at most once; a word without '=' is the query; an empty
                                       query with at least one time bound lists the newest blocks in the range
 
-Long names ``FOLD LOAD DROP SUMMARIZE`` are case-insensitive aliases of the codes (codes are case-insensitive
+Long names ``FOLD LOAD DROP SEARCH`` are case-insensitive aliases of the codes (codes are case-insensitive
 too); the parsed op always carries the canonical code. See ``parse_ops`` for every syntax decision.
 
 Defaults of :class:`OpsLimits`: 50 ops per call, 200 items (IDs or ranges) per field; a stub or focus should stay
@@ -41,18 +40,17 @@ except ImportError:  # loaded as a top-level module (tests, loading by file path
     import block_id
     from settings import DEFAULTS
 
-CODES = ("FLD", "LOD", "DRP", "SUM", "SRC")
-ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SUMMARIZE": "SUM", "SEARCH": "SRC"}
+CODES = ("FLD", "LOD", "DRP", "SRC")
+ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SEARCH": "SRC"}
 SRC_MAX_QUERY = 200  # characters of a SRC query (ticket 1110); the since=/until= fields do not count (ticket 1120)
 SRC_MAX_LINES = 3  # SRC lines accepted per call
-_FIELD_NAMES = {"c": "c", "context": "c", "r": "r", "replace": "r", "u": "u", "user": "u"}
+_FIELD_NAMES = {"r": "r", "replace": "r", "u": "u", "user": "u"}
 _FIELD_RE = re.compile(r"([A-Za-z]+)\s*=\s*")
-_OWN_FIELDS = {"DRP": {"u"}, "LOD": {"r"}}  # fields (after the IDs) per op; SUM is parsed separately
+_OWN_FIELDS = {"DRP": {"u"}, "LOD": {"r"}}  # fields (after the IDs) per op
 _USAGE = {
     "FLD": "FLD <ids> <stub>",
     "LOD": "LOD <ids> [replace=<ids>]",
     "DRP": "DRP <ids> [u=<id>]",
-    "SUM": "SUM [c=<ids>] r=<ids> [focus]",
     "SRC": "SRC [s=here|all] [since=<when>] [until=<when>] <query>",
 }
 _SRC_FIELD = re.compile(r"([A-Za-z]+)\s*=\s*(\S*)\s*")  # SRC fields: s=, since=, until= (ticket 1120)
@@ -108,18 +106,6 @@ class DropOp:
 
 
 @dataclass
-class SumOp:
-    """``SUM [c=<ids>] r=<ids> [focus]``: ``c`` (empty if absent) background blocks, ``r`` replaced blocks."""
-
-    line_no: int
-    raw: str
-    r: List[int]
-    c: List[int] = field(default_factory=list)
-    text: str = ""
-    code: str = field(default="SUM", init=False)
-
-
-@dataclass
 class LineError:
     """A rejected line; ``message`` is short, starts with ``line N:`` and says how to fix it."""
 
@@ -149,7 +135,7 @@ class SrcOp:
     code: str = field(default="SRC", init=False)
 
 
-ParsedOp = Union[FoldOp, LoadOp, DropOp, SumOp, SrcOp]
+ParsedOp = Union[FoldOp, LoadOp, DropOp, SrcOp]
 Result = Union[ParsedOp, LineError]
 
 
@@ -279,8 +265,10 @@ def _parse_line(line_no, raw, line, limits, now):
     word = parts[0].upper()
     rest = parts[1].strip() if len(parts) > 1 else ""
     op = ALIASES.get(word, word)
+    if op == "SUM":
+        raise _Reject("SUM was removed; fold blocks with FLD: FLD <ids> <stub>")
     if op not in CODES:
-        raise _Reject("unknown op %s (use FLD, LOD, DRP, SUM or SRC)" % _clip(parts[0], 20))
+        raise _Reject("unknown op %s (use FLD, LOD, DRP, SRC)" % _clip(parts[0], 20))
     usage = _USAGE[op]
 
     if op == "SRC":
@@ -321,17 +309,6 @@ def _parse_line(line_no, raw, line, limits, now):
             raise _Reject("SRC query has %d characters, limit %d; use fewer, more specific words" % (len(rest), SRC_MAX_QUERY))
         return SrcOp(line_no, raw, query=rest, here=here, since=since, until=until,
                      since_raw=since_raw, until_raw=until_raw)
-
-    if op == "SUM":
-        fields, rest = _take_fields(rest, op, {"c", "r"}, limits)
-        if "r" not in fields:
-            raise _Reject("SUM needs r= (usage: %s)" % usage)
-        c, r = fields.get("c", []), fields["r"]
-        both = sorted(set(i for i in c if isinstance(i, int)) & set(i for i in r if isinstance(i, int)))
-        if both:
-            raise _Reject("c= and r= overlap at %s; background blocks must not be replaced" % block_id.encode(both[0]))
-        _check_text(rest, "focus", limits)
-        return SumOp(line_no, raw, r=r, c=c, text=rest)
 
     expr, rest = _take_ids(rest)
     fm = _FIELD_RE.match(expr)
@@ -376,24 +353,23 @@ def _clip(text, n):
 def parse_ops(text, limits=DEFAULT_LIMITS, now=None):
     """Parse a ``context_ops`` string into one result per non-empty line, in order; never raises.
 
-    Each result is a :class:`FoldOp`, :class:`LoadOp`, :class:`DropOp`, :class:`SumOp` or a
+    Each result is a :class:`FoldOp`, :class:`LoadOp`, :class:`DropOp`, :class:`SrcOp` or a
     :class:`LineError`; ``line_no`` is 1-based over all lines, empty ones included. One bad line does not
     stop the others. Syntax decisions:
 
     * lines are split like ``str.splitlines``; blank lines, surrounding blanks and lines starting with
       three backticks (code fences models add) are ignored;
-    * code and field names are case-insensitive; fields ``c= r= u=`` also as ``context= replace= user=``;
+    * code and field names are case-insensitive; fields ``r= u=`` also as ``replace= user=``;
       blanks around ``=`` are allowed (``r = B-a``), the value is one ID expression;
     * blanks after ``,`` and around ``..`` inside an ID expression are allowed, blanks inside one ID are not;
     * IDs are written as in block_id (``B-`` prefix required); duplicates collapse, order of writing kept; a range is kept as endpoints (``IdRange``),
       never expanded, and ``end`` may be smaller than ``start`` (resolution is up to 1014);
     * ``LOD`` alone also takes line ranges ``B-x:<from>-<to>`` and ``B-x:<from>-`` (1-based, inclusive; kept as
       :class:`block_id.LineRange`, checked against the block's line count by 1020) and the optional ``r=``/``replace=``;
-    * ``FLD`` needs at least one ID and a non-empty stub; ``SUM`` needs ``r=``, the focus may be empty;
+    * ``FLD`` needs at least one ID and a non-empty stub;
       ``LOD`` and ``DRP`` allow no free text after the IDs; ``DRP`` accepts a list or range, ``u=`` is one ID;
     * a field that the op does not take, a duplicate field or an unknown one-letter field is an error; the
-      fields come directly after the code (SUM) or after the IDs (DRP) and are not recognised later in text;
-    * ``c=`` and ``r=`` of one SUM must not name the same single ID (overlap through ranges is checked by 1014);
+      fields come after the IDs (DRP, LOD) and are not recognised later in text;
     * text longer than ``limits.max_text`` and ID lists above ``limits.max_ids`` are rejected, not cut;
     * ``SRC [s=here|all] [since=<when>] [until=<when>] [<query>]`` (tickets 1110, 1120): the fields come first, in any order;
       ``s=here`` limits the search to this session (``s=all``, the default, searches the whole database); ``since=``/``until=``

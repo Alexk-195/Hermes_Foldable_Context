@@ -56,7 +56,7 @@ MAX_LISTED = 8  # largest foldable units listed in a notice
 FIRST_LINE_CHARS = 100  # maximum candidate-snippet width in a notice
 
 SYNTAX_REMINDER = (
-    "context_ops syntax, one op per line: FLD <ids> <stub you write> | SUM r=<ids> [focus] (a summary replaces the blocks) "
+    "context_ops syntax, one op per line: FLD <ids> <stub you write> "
     "| LOD <ids> (part: B-x:<from>-<to>) | DRP <ids>; DRP is a normal way to remove what is no longer needed; u=<real user ID> is optional. "
     "u= only records who asked; a dropped block stays loadable by ID. FLD keeps a stub; DRP does not. <ids> are B-a, B-a,B-b or "
     "B-a..B-d. %s To see folded content again use LOD, do not re-read the file.")
@@ -219,7 +219,7 @@ def _short(chars):
 NOTICE_PREFIX = "Operator request: context cleanup"  # the system prompt block (engine.py) names this wording
 URGENCY = (
     "Please call context_ops once now, before you carry on with the task, to tidy up: fold finished work into short stubs "
-    "(FLD), summarise (SUM), or drop what is no longer needed (DRP); one call may hold several ops. Then continue.",
+    "(FLD), or drop what is no longer needed (DRP); one call may hold several ops. Then continue.",
     "REMINDER: please call context_ops now, before the next tool call; the context kept growing after the first request. "
     "Fold the largest finished blocks below (FLD) or drop them (DRP). Then continue.",
     "URGENT: your next call must be context_ops; the context is still growing and the cleanup has not happened. Fold or "

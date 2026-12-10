@@ -1,6 +1,6 @@
-# @file_purpose Supplemental tests of SUM message assembly and prompt constraints
-# @keywords test_summariser_extra build_messages SUM_SYSTEM_PROMPT background focus summary source details
-from summariser import SUM_SYSTEM_PROMPT, build_messages
+# @file_purpose Supplemental tests of emergency fold message assembly and prompt constraints
+# @keywords test_summariser_extra build_messages EMERGENCY_FOLD_SYSTEM_PROMPT background focus summary source details
+from summariser import EMERGENCY_FOLD_SYSTEM_PROMPT, build_messages
 
 
 def test_build_messages_keeps_background_out_of_the_summary_target():
@@ -39,7 +39,7 @@ def test_sum_prompt_preserves_named_details_and_user_work_state():
         "what the user asked for",
         "open points, unfinished work and next steps",
     ):
-        assert detail in SUM_SYSTEM_PROMPT
+        assert detail in EMERGENCY_FOLD_SYSTEM_PROMPT
 
 
 def test_sum_prompt_forbids_advice_and_specifies_compact_source_aware_output():
@@ -53,4 +53,4 @@ def test_sum_prompt_forbids_advice_and_specifies_compact_source_aware_output():
         "You may name a source block like B-7K3Q where that helps to find a detail again",
         "the list of all sources is appended automatically",
     ):
-        assert instruction in SUM_SYSTEM_PROMPT
+        assert instruction in EMERGENCY_FOLD_SYSTEM_PROMPT

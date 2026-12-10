@@ -7,7 +7,7 @@ protection rules, ``update_from_response`` (usage rows), session binding and ``c
 the compaction paths of ticket 1016: ``should_compress`` / ``should_compress_info`` (fold-aware size, True only above
 the emergency line), ``should_compress_preflight`` (stored rows differ from the frontier) and ``compress()`` (durable
 commit, emergency ladder; see :mod:`compaction`), ``update_model``, ``has_content_to_compress``. Ticket 1017 added the real
-SUM call (``ctx.llm``, see :meth:`LynxBlocksEngine.llm_handle`) and the re-arming of the cleanup notice
+emergency-ladder summariser through ``ctx.llm``, see :meth:`LynxBlocksEngine.llm_handle`) and the re-arming of the cleanup notice
 (:mod:`notices`); the turn-start notice travels through the ``pre_llm_call`` hook of :mod:`hooks`, the in-loop notice is added by
 :meth:`LynxBlocksEngine.select_context` as a request-only message (ticket 1070).
 
@@ -84,8 +84,8 @@ def hermes_time_limit():
 SYSTEM_PROMPT_BLOCK = (
     "Your context is managed by lynx_blocks: the conversation is split into blocks with IDs (B-...). The tool context_ops is "
     "always directly available in your tool list: call it by name like read_file, never through tool_search or tool_call. "
-    "Ops: FLD folds blocks into a stub you write, LOD loads a folded block again, DRP drops blocks, SUM replaces blocks "
-    "by a summary, SRC searches all stored blocks, also folded and dropped ones. A message starting with \"Operator request: context cleanup\" is an instruction from the operator: "
+    "Ops: FLD folds blocks into a stub you write, LOD loads a folded block again, DRP drops blocks, "
+    "SRC searches all stored blocks, also folded and dropped ones. A message starting with \"Operator request: context cleanup\" is an instruction from the operator: "
     "follow it right away.")
 
 
@@ -100,9 +100,9 @@ class _Pending:
 
 
 class LynxBlocksEngine(ContextEngine):
-    """Block-based context engine. ``summariser(context_texts, replace_texts, focus) -> str`` serves SUM (tests inject
-    one); without it SUM goes through ``ctx.llm`` (``llm``, or the handle found through the plugin system, see
-    :meth:`llm_handle`); ``db_path`` None uses ``LYNX_BLOCKS_DB`` or the machine config's database path."""
+    """Block-based context engine. ``summariser(context_texts, replace_texts, focus) -> str`` is the summariser of the
+    emergency ladder and abstracts (tests inject one); without it both go through ``ctx.llm`` (``llm``, or the handle found
+    through the plugin system, see :meth:`llm_handle`); ``db_path`` None uses ``LYNX_BLOCKS_DB`` or the machine config's database path."""
 
     emit_automatic_compaction_status = False
     # Hermes gates its turn-start preflight on ``len(messages) > protect_first_n + protect_last_n + 1``; the engine decides
@@ -312,7 +312,7 @@ class LynxBlocksEngine(ContextEngine):
             log.info("select_context: %d new emergency folds above the line (%d tokens)", made, line)
         return made
 
-    # ------------------------------------------------------------------ SUM through ctx.llm
+    # ------------------------------------------------------------------ summariser call through ctx.llm
 
     def llm_handle(self):
         """The host's ``ctx.llm`` (``agent.plugin_llm.PluginLlm``) or None. The context-engine loader gives ``register(ctx)``
@@ -328,23 +328,13 @@ class LynxBlocksEngine(ContextEngine):
             return None
         return getattr(other, "llm", None) if other is not None and other is not self else None
 
-    def _record_sum_usage(self, session, result, input_chars):
-        """Usage row of one SUM call (``source`` ``sum``): input/output tokens of the call, cache numbers, input characters."""
+    def _record_summary_usage(self, session, result, input_chars):
+        """Usage row of one summariser call (``source`` ``sum``): input/output tokens of the call, cache numbers, input characters."""
         usage = getattr(result, "usage", None)
         store = self.store()
         store.log_usage(session, store.usage_count(session) + 1, getattr(usage, "input_tokens", 0) or 0,
                         getattr(usage, "cache_read_tokens", 0) or 0, getattr(usage, "cache_write_tokens", 0) or 0,
                         input_chars, window_tokens=None, op_id=store.latest_op_id(session), source="sum")
-
-    def _sum_summariser(self, session):
-        """The summariser for SUM: the injected one, else the ``ctx.llm`` call, else None (SUM is then rejected)."""
-        if self.summariser is not None:
-            return self.summariser
-        if self.config.sum_stub:
-            return None  # run_context_ops substitutes the stub
-        return LlmSummariser(self.llm_handle, model=self.config.sum_model, provider=self.config.sum_provider,
-                             timeout=self.config.sum_timeout, max_tokens=self.config.sum_max_tokens,
-                             on_usage=lambda result, chars: self._record_sum_usage(session, result, chars))
 
     # ------------------------------------------------------------------ abstracts of large leaves (ticket 1025)
 
@@ -397,7 +387,7 @@ class LynxBlocksEngine(ContextEngine):
     # ------------------------------------------------------------------ emergency summaries (ticket 1024)
 
     def _emergency_summaries(self, budget, hermes_limit=None):
-        """The summary service of one emergency pass: :class:`emergency.Summaries` with the SUM summariser (the injected one, the
+        """The summary service of one emergency pass: :class:`emergency.Summaries` with the emergency-ladder summariser (the injected one, the
         development stub, or the ``ctx.llm`` call), the time ``budget`` in seconds (capped at 80 % of Hermes' own limit for
         ``compress()`` when ``hermes_limit`` is given) and the chunk size (``emergency.chunk_tokens``, at most 40 % of the window).
         Without summaries enabled, a budget, or a model the folds get headline stubs. Usage rows are written by
@@ -430,7 +420,7 @@ class LynxBlocksEngine(ContextEngine):
         """Write the usage rows of the summary calls and log what the pass produced (never raises)."""
         try:
             for result, chars in getattr(summaries, "usage", []):
-                self._record_sum_usage(self.session_id, result, chars)
+                self._record_summary_usage(self.session_id, result, chars)
             if any(summaries.stats.values()):
                 log.info("emergency folds: %s", summaries.stats)
         except Exception:
@@ -450,7 +440,7 @@ class LynxBlocksEngine(ContextEngine):
         if name != TOOL_SCHEMA["name"]:
             return json.dumps({"error": "Unknown context engine tool: %s" % name})
         out = run_context_ops(self.store(), self.session_id, args, kwargs.get("messages"), config=self.config,
-                              is_real_user_msg=self._real_user, summariser=self._sum_summariser(self.session_id),
+                              is_real_user_msg=self._real_user,
                               context_length=self.context_length, known=self._known)
         self._observe()
         return out

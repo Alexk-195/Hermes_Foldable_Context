@@ -1,12 +1,12 @@
-# @file_purpose Tests of ops_parser: every op, ids lists ranges, aliases, rejected lines per rule, limits, fuzz never raises
-# @keywords test_ops_parser pytest parse_ops format_errors FoldOp LoadOp DropOp SumOp LineError fuzz random seed context_ops grammar
+# @file_purpose Tests of ops_parser: every op, ids lists ranges, aliases, rejected lines per rule, SUM rejected with FLD hint, limits, fuzz never raises
+# @keywords test_ops_parser pytest parse_ops format_errors FoldOp LoadOp DropOp LineError fuzz random seed context_ops grammar
 import random
 
 import pytest
 
 import block_id
 from block_id import IdRange, LineRange, encode
-from ops_parser import (DropOp, FoldOp, LineError, LoadOp, OpsLimits, SumOp, format_errors, parse_ops)
+from ops_parser import (DropOp, FoldOp, LineError, LoadOp, OpsLimits, format_errors, parse_ops)
 
 A, B, C, D = encode(1), encode(2), encode(3), encode(10)
 
@@ -67,7 +67,6 @@ def test_lod_line_ranges_and_replace():
     ("LOD B-7K3X:1-5", "invalid ID"),
     ("FLD B-1Y:1-5 stub", "only allowed in LOD"),
     ("DRP B-1Y:1-5", "only allowed in LOD"),
-    ("SUM r=B-1Y:1-5", "only allowed in LOD"),
     ("LOD B-1Y replace=B-2W:1-5", "only allowed in LOD"),
     ("LOD B-1Y replace=", "needs block IDs"),
     ("LOD B-1Y r=B-2W r=B-2W", "duplicate field r="),
@@ -84,13 +83,8 @@ def test_drp_plain_and_with_user():
     assert one("DRP %s..%s" % (A, C)).ids == [IdRange(1, 3)]
 
 
-def test_sum_variants():
-    r = one("SUM r=%s keep file names" % A)
-    assert isinstance(r, SumOp) and r.r == [1] and r.c == [] and r.text == "keep file names"
-    r = one("SUM c=%s,%s r=%s..%s focus text" % (A, B, C, D))
-    assert (r.c, r.r, r.text) == ([1, 2], [IdRange(3, 10)], "focus text")
-    r = one("SUM r=%s c=%s" % (C, A))  # any order, focus optional
-    assert (r.c, r.r, r.text) == ([1], [3], "")
+def test_sum_rejected_with_fld_hint():
+    err("SUM r=%s keep file names" % A, "SUM was removed; fold blocks with FLD: FLD <ids> <stub>")
 
 
 def test_aliases_and_case():
@@ -99,20 +93,14 @@ def test_aliases_and_case():
         assert isinstance(r, cls) and r.code == "FLD"
     assert one("LOAD %s" % A).code == "LOD"
     assert one("drop %s" % A).code == "DRP"
-    r = one("Summarize R=%s C=%s why" % (B, A))
-    assert r.code == "SUM" and r.r == [2] and r.c == [1]
-    r = one("SUM replace=%s context=%s" % (B, A))
-    assert r.r == [2] and r.c == [1]
     assert one("DROP %s user=%s" % (A, B)).u == 2
 
 
 def test_forgiving_formatting():
     assert one("   LOD    %s  \t" % A).ids == [1]
-    assert one("sum r = %s c =%s  text" % (B, A)).c == [1]
     assert one("lod b-1y").ids == [1]  # lower case ID accepted by the codec
     assert one("FLD %s  stub   with   spaces" % A).text == "stub   with   spaces"
     assert one("LOD %s,%s,%s" % (A, A, B)).ids == [1, 2]  # duplicates collapse
-    assert one("SUM r=%s key=val is text" % A).text == "key=val is text"
 
 
 def test_empty_lines_fences_and_line_numbers():
@@ -145,25 +133,14 @@ def test_one_bad_line_does_not_stop_others():
     ("FLD r=B-1Y stub", "does not take r="),
     ("LOD B-1Y u=B-2W", "does not take u="),
     ("LOD B-1Y extra", "unexpected text"),
-    ("LOD B-1Y c=B-2W", "does not take c="),
+    ("LOD B-1Y c=B-2W", "unknown field c="),
     ("DRP B-1Y why", "unexpected text"),
     ("DRP B-1Y u=B-2W,B-1Y", "exactly one"),
     ("DRP B-1Y u=", "needs block IDs"),
     ("DRP B-1Y u=B-2W u=B-2W", "duplicate field u="),
     ("DRP B-1Y u=B-7K3X", "invalid ID"),
     ("DRP u=B-2W", "needs block IDs first"),
-    ("SUM focus only", "needs r="),
-    ("SUM", "needs r="),
-    ("SUM c=B-1Y focus", "needs r="),
-    ("SUM r= focus", "invalid ID focus"),
-    ("SUM r= c=B-1Y", "r= needs block IDs"),
-    ("SUM r=B-1Y r=B-2W", "duplicate field r="),
-    ("SUM u=B-1Y r=B-2W", "does not take u="),
-    ("SUM x=B-1Y r=B-2W", "unknown field x="),
-    ("SUM c=%s,%s r=%s,%s" % (A, B, B, C), "overlap"),
     ("DRP B-1Y u=%s..%s" % (A, B), "exactly one"),
-    ("SUM r=B-1Y..B-1Y1", "invalid ID"),
-    ("SUM r=%s x=y" % A, "unknown field x="),
 ])
 def test_rejected_lines(line, fragment):
     err(line, fragment)
@@ -185,9 +162,7 @@ def test_limits():
     assert "too many ops, limit 2" in res[2].message and res[2].line_no == 3
     assert one("LOD %s..%s" % (A, D), limits=lim).ids == [IdRange(1, 10)]  # a range is one item
     err("LOD %s,%s,%s,%s" % (A, B, C, D), "more than 3", limits=lim)
-    err("SUM r=%s,%s,%s,%s" % (A, B, C, D), "more than 3 items", limits=lim)
     err("FLD %s %s" % (A, "x" * 11), "stub has 11 characters, limit 10", limits=lim)
-    err("SUM r=%s %s" % (A, "x" * 11), "focus has 11 characters", limits=lim)
     assert isinstance(one("FLD %s %s" % (A, "x" * 10), limits=lim), FoldOp)
     # defaults
     d = OpsLimits()
@@ -212,7 +187,7 @@ def test_non_string_input():
 
 
 def _fuzz_strings(rng, n):
-    atoms = ["FLD", "LOD", "DRP", "SUM", "fold", "LOAD", "Drop", "summarize", "r=", "c=", "u=", "x=", "=", "..", ",",
+    atoms = ["FLD", "LOD", "DRP", "SUM", "fold", "LOAD", "Drop", "r=", "c=", "u=", "x=", "=", "..", ",",
              " ", "\t", "\n", "\r", "B-", "B-1Y", "B-7K3X", "b-zz", "-", "```", "0", "99999999999999999999999",
              "\x00", " ", "é", "\U0001F600", "text", "..B-1Y", "B-1Y..", ",,", "\\", "'", '"', "B-ZZZZZZZZZZZZZZ"]
     alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ,.=-_\n\t\x0b\x1c ́퟿"
@@ -229,7 +204,7 @@ def test_fuzz_never_raises():
         res = parse_ops(s, OpsLimits(max_ops=5, max_ids=10, max_text=20))
         assert isinstance(res, list)
         for r in res:
-            assert isinstance(r, (FoldOp, LoadOp, DropOp, SumOp, LineError))
+            assert isinstance(r, (FoldOp, LoadOp, DropOp, LineError))
             assert isinstance(r.line_no, int) and isinstance(r.raw, str)
             if isinstance(r, LineError):
                 assert r.message.startswith("line %d:" % r.line_no)
@@ -239,7 +214,7 @@ def test_fuzz_never_raises():
 
 def test_fuzz_mutated_valid_lines():
     rng = random.Random(7)
-    base = ["FLD %s..%s stub" % (A, D), "LOD %s,%s" % (A, B), "DRP %s u=%s" % (A, B), "SUM c=%s r=%s focus" % (A, B)]
+    base = ["FLD %s..%s stub" % (A, D), "LOD %s,%s" % (A, B), "DRP %s u=%s" % (A, B)]
     for _ in range(5000):
         s = list(rng.choice(base))
         for _ in range(rng.randint(1, 4)):

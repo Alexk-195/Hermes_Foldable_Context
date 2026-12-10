@@ -1,5 +1,5 @@
-# @file_purpose Tests of ticket 1024 (pure): headlines of leaves, emergency folds as summary nodes with headline-stub fallback, chunking and time budget, task kept, in-loop fold, DRP leaves no trace, re-read hint
-# @keywords test_emergency_summaries headlines headline_stub Summaries summariser failing timeout budget chunk keep_task fold_for_request DRP hidden reread_hint folded_reads emergency_compress summary edges sources 5 percent
+# @file_purpose Tests of ticket 1024 (pure): headlines of leaves, emergency folds as fold nodes with generated or headline stub text, chunking and time budget, task kept, in-loop fold, DRP leaves no trace, re-read hint
+# @keywords test_emergency_summaries headlines headline_stub Summaries summariser failing timeout budget chunk keep_task fold_for_request DRP hidden reread_hint folded_reads emergency_compress fold edges sources 5 percent
 import json
 import threading
 import time
@@ -72,7 +72,7 @@ def fake_summariser(calls=None):
 
 
 def summary_nodes(store):
-    return [b for b in range(1, 10 ** 4) if store.info(b) and store.info(b)["kind"] == "summary"]
+    return [b for b in range(1, 10 ** 4) if store.info(b) and store.info(b)["kind"] == "fold"]
 
 
 # ------------------------------------------------------------------------------------------------ headlines
@@ -110,9 +110,9 @@ def test_headline_of_inner_nodes_and_parallel_calls(store):
     assert [b for b, _ in listed] == [ids[2], ids[3]]
 
 
-# ------------------------------------------------------------------------------------------------ emergency folds as summaries
+# ------------------------------------------------------------------------------------------------ emergency folds
 
-def test_emergency_folds_become_summary_nodes_per_turn_with_sources_and_edges(store):
+def test_emergency_folds_become_fold_nodes_per_turn_with_sources_and_edges(store):
     c = big_session()
     ids = register(store, c)
     calls = []
@@ -120,22 +120,41 @@ def test_emergency_folds_become_summary_nodes_per_turn_with_sources_and_edges(st
     assert out.plan is not None and out.plan.new_nodes >= 3
     nodes = [mb.stub_block(S, r["message_uid"]) for r in out.plan.rows if mb.is_stub_row(S, r)]
     texts = [store.render_block(n) for n in nodes]
-    assert all(store.info(n)["kind"] == "summary" for n in nodes), texts
-    assert all("SUMMARY of" in t and "[sources: B-" in t for t in texts)
+    assert all(store.info(n)["kind"] == "fold" for n in nodes), texts
+    assert all("SUMMARY of" in t for t in texts)
     assert any("Tool results folded here: read_file src/mod_0_0.py" in t and "use LOD" in t for t in texts)
     ops = [o for o in store.op_log(S) if o["author"] == "emergency_compress"]
-    assert ops and all(o["code"] == "SUM" and o["result"] == "applied" for o in ops)
-    for n in nodes:  # summary edges to the sources
-        assert store.targets(n, "summary")
-    # one section per turn: the sources of one summary never cross a real user message
+    assert ops and all(o["code"] == "FLD" and o["result"] == "applied" for o in ops)
+    for n in nodes:  # fold edges to the sources
+        assert store.targets(n, "fold")
+    # one section per turn: the sources of one fold never cross a real user message
     for n in nodes:
-        users = [b for b in store.targets(n, "summary") if is_real(c.rows[ids.index(b)])]
+        users = [b for b in store.targets(n, "fold") if is_real(c.rows[ids.index(b)])]
         assert len(users) <= 1
     # the task is background of every call, never folded
     assert all(ctx and "TASK: refactor" in ctx[0] for ctx, _, _, _ in calls)
     assert c.rows[0]["message_uid"] in {r["message_uid"] for r in out.plan.rows}
     assert tokens(out.plan.rows) < tokens(c.rows) * 0.9
     assert cp.tool_pairs_ok(out.plan.rows)
+
+
+def test_long_summary_text_is_kept_whole_and_a_too_long_one_falls_back_to_the_headline_stub(store):
+    """Ticket 1140: the stub limit of the parser (1500 characters) is for the model only; a ladder fold keeps the whole
+    summary text. A text not shorter than its sources becomes the headline stub instead."""
+    c = big_session(size=3000)
+    register(store, c)
+    long_text = "LONG SUMMARY " + "d" * 2500
+
+    def summariser(context, replace, focus, timeout=None):
+        return long_text if sum(len(t) for t in replace) > len(long_text) + 100 else "x" * 10 ** 6
+
+    out = run(store, c, emergency.Summaries(summariser, budget=30))
+    assert out.plan is not None
+    nodes = [mb.stub_block(S, r["message_uid"]) for r in out.plan.rows if mb.is_stub_row(S, r)]
+    texts = [store.content(n) for n in nodes]
+    assert all(store.info(n)["kind"] == "fold" for n in nodes)
+    assert any(t.startswith(long_text) and len(t) > 1500 for t in texts), [t[:40] for t in texts]
+    assert all("x" * 1000 not in t for t in texts)  # never a text as long as its sources
 
 
 def test_failing_summariser_gives_headline_stubs_and_still_shrinks_more_than_5_percent(store):
@@ -215,7 +234,7 @@ def test_big_sections_are_chunked_and_one_call_never_exceeds_the_chunk_size(stor
     assert all(rep for _, rep, _, _ in calls)
 
 
-def test_an_oversized_single_block_is_clipped_for_the_call_but_summarised_whole(store):
+def test_an_oversized_single_block_is_clipped_for_the_call_but_folded_whole(store):
     c = Conv()
     c.user("TASK")
     c.user("big read")
@@ -230,7 +249,7 @@ def test_an_oversized_single_block_is_clipped_for_the_call_but_summarised_whole(
     assert out.plan is not None and calls
     assert all(len(t) <= 8000 for _, rep, _, _ in calls for t in rep)
     assert any("characters omitted" in t for _, rep, _, _ in calls for t in rep)
-    assert store.info(ids[3])["state"] == "summarized"
+    assert store.info(ids[3])["state"] == "folded"
 
 
 def test_the_first_user_message_is_kept_by_the_emergency_ladder_unless_switched_off(store):
@@ -250,7 +269,7 @@ def test_the_first_user_message_is_kept_by_the_emergency_ladder_unless_switched_
     assert c2.rows[0]["message_uid"] not in {r["message_uid"] for r in out2.plan.rows}
 
 
-def test_group_fold_of_old_summaries_is_a_summary_of_summaries_or_a_headline_list(store):
+def test_group_fold_of_old_folds_is_a_headline_list_when_no_summary_text_is_available(store):
     c = big_session()
     register(store, c)
     first = run(store, c, emergency.Summaries(fake_summariser(), budget=30))
@@ -263,7 +282,7 @@ def test_group_fold_of_old_summaries_is_a_summary_of_summaries_or_a_headline_lis
     assert group and "contents: B-" in group[0]
 
 
-def test_fold_for_request_waits_at_most_the_loop_budget_for_summaries(store):
+def test_fold_for_request_waits_at_most_the_loop_budget_for_summary_text(store):
     c = big_session(turns=3)
     register(store, c)
     release = threading.Event()
@@ -286,7 +305,7 @@ def test_fold_for_request_waits_at_most_the_loop_budget_for_summaries(store):
     mb.register_messages(store, "s2", c2.rows)
     made2 = cp.fold_for_request(store, "s2", c2.rows, config=cfg, is_real_user=lambda m: real_user(m), estimate=tokens,
                                 line_tokens=10, target_tokens=10, summaries=made2_summaries)
-    assert made2 >= 1 and any(n.kind == "summary" for n in store.render("s2"))
+    assert made2 >= 1 and any(n.kind == "fold" for n in store.render("s2"))
 
 
 # ------------------------------------------------------------------------------------------------ DRP and re-read hint

@@ -110,12 +110,12 @@ def test_context_ops_end_to_end_on_a_scripted_model(lynx_blocks_db):
     assert "line 1 LOD applied" in out and out.count("tool result 0 ") == 1
     req = host.request()
     assert sum(str(m.get("content")).count("tool result 0 ") for m in req) == 1
-    # SUM with the (fake) summariser
+    # FLD a group range
     live = ids_in(host.request())
     at = live.index(stub)
-    out = host.tool("SUM r=%s..%s only the facts" % (live[at + 1], live[at + 4]))
-    assert "line 1 SUM applied" in out, out
-    assert any("tiny summary" in str(m["content"]) for m in host.request())
+    out = host.tool("FLD %s..%s group fold" % (live[at + 1], live[at + 4]))
+    assert "line 1 FLD applied" in out, out
+    assert any("group fold" in str(m["content"]) for m in host.request())
     # DRP of the stub
     out = host.tool("DRP %s" % stub)
     assert "line 1 DRP applied" in out

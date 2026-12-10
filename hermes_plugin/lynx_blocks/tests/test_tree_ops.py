@@ -1,5 +1,5 @@
-# @file_purpose Tests of tree_ops: FLD LOD DRP SUM applied and rejected, group folds, ranges in frontier order, protection, tool pairs, size limits, tree walk, frontier history
-# @keywords test_tree_ops pytest apply_ops FLD LOD DRP SUM group fold range frontier order protected tool pair summariser LOD size limit room authorised_by walk_leaves frontier_at rebuild ops log
+# @file_purpose Tests of tree_ops: FLD LOD DRP applied and rejected, SUM rejected with FLD hint, group folds, ranges in frontier order, protection, tool pairs, size limits, tree walk, frontier history
+# @keywords test_tree_ops pytest apply_ops FLD LOD DRP rejected SUM group fold range frontier order protected tool pair LOD size limit room authorised_by walk_leaves frontier_at rebuild ops log
 import json
 
 import pytest
@@ -38,9 +38,6 @@ def rej(store, text, fragment, **kw):
     assert fragment in res[0].reason, res[0].reason
     return res[0]
 
-
-def shorten(context, replace, focus):
-    return "short summary " + focus
 
 
 # ------------------------------------------------------------------ FLD
@@ -102,7 +99,6 @@ def test_tool_pairs_are_never_split(store):
     rej(store, "FLD %s,%s stub" % (E(call), E(res1)), "%s missing" % E(res2))
     rej(store, "FLD %s stub" % E(res2), "tool call and result")
     rej(store, "DRP %s" % E(call), "tool call and result")
-    rej(store, "SUM r=%s,%s" % (E(call), E(res1)), "tool call and result", summariser=shorten)
     rej(store, "FLD %s..%s stub" % (E(call), E(res2)) + "", "protected", protected={res1})
     r, = ok(store, "FLD %s..%s pair" % (E(call), E(res2)))
     assert store.targets(r.new_block, "fold") == [call, res1, res2]
@@ -299,11 +295,42 @@ def test_drop_stub_free_and_still_loadable(store):
     rej(store, "DRP %s" % E(f.new_block), "not in the current context (dropped)")
 
 
-def test_drop_summary_and_loaded_block(store):
+def legacy_summary(store, session, ids, text):
+    """A ``summary`` node as SUM wrote it before ticket 1140 (kind summary, summary/context edges, state summarized)."""
+    [(n, _)] = store.reserve(session, [("summary", None, None, None)])
+    with store.transaction([n]) as tx:
+        op_id = tx.next_op_id()
+        new = tx.new_block(n, text, op_id)
+        for i, b in enumerate(ids):
+            tx.add_edge(new, b, "summary", i, op_id)
+            tx.set_state(b, "summarized", new, op_id)
+        frontier = [new if b == ids[0] else b for b in store.frontier(session) if b == ids[0] or b not in ids]
+        tx.set_frontier(session, op_id, frontier)
+        tx.add_op(op_id, session, None, "SUM", "SUM r=%s..%s" % (E(ids[0]), E(ids[-1])), None, "main_llm", "applied", "",
+                  0, 0)
+    return new
+
+
+def test_legacy_summary_node_still_renders_loads_folds_and_drops(store):
+    """Ticket 1140: SUM is gone, but databases written before keep their summary nodes readable and usable."""
+    ids = leaves(store, "S", 5)
+    s = legacy_summary(store, "S", ids[1:4], "old summary of three")
+    assert store.frontier("S") == [ids[0], s, ids[4]]
+    assert store.render_block(s) == "[%s] old summary of three [sources: %s, %s, %s]" % (
+        E(s), E(ids[1]), E(ids[2]), E(ids[3]))
+    lod, = ok(store, "LOD %s" % E(s))  # the summary gives its sources
+    assert lod.content == "\n\n".join("[LOD %s] %s" % (E(b), store.content(b)) for b in ids[1:4])
+    rej(store, "FLD %s x" % E(ids[2]), "not in the current context")  # a summarized source is not on the frontier
+    fold, = ok(store, "FLD %s..%s group with the old summary" % (E(ids[0]), E(s)))
+    assert store.targets(fold.new_block, "fold") == [ids[0], s]
+    ok(store, "DRP %s" % E(fold.new_block))
+
+
+def test_drop_fold_and_loaded_block(store):
     ids = leaves(store, "S", 3)
-    s, = ok(store, "SUM r=%s,%s" % (E(ids[0]), E(ids[1])), summariser=shorten)
-    ok(store, "DRP %s" % E(s.new_block))
-    lod, = ok(store, "LOD %s" % E(s.new_block))
+    f, = ok(store, "FLD %s,%s a" % (E(ids[0]), E(ids[1])))
+    ok(store, "DRP %s" % E(f.new_block))
+    lod, = ok(store, "LOD %s" % E(f.new_block))
     ok(store, "DRP %s" % E(lod.new_block))
     assert store.frontier("S") == [ids[2]]
 
@@ -326,42 +353,6 @@ def test_drop_original_is_free_or_forgets_with_real_user_block(store):
     assert store.block_path(a2).read_text() == "ok"  # file stays
     assert "ok" in ok(store, "LOD %s" % E(a2))[0].content  # u= is only a record: still loadable (ticket 1110)
     rej(store, "DRP %s" % E(a2), "not in the current context (dropped on request of %s)" % E(u1))
-
-
-# ------------------------------------------------------------------ SUM
-
-def test_summarize_applied(store):
-    ids = leaves(store, "S", 5)
-    calls = []
-
-    def summariser(context, replace, focus):
-        calls.append((context, replace, focus))
-        return "the gist"
-
-    r, = ok(store, "SUM c=%s r=%s..%s keep names" % (E(ids[0]), E(ids[1]), E(ids[3])), summariser=summariser, protected={ids[0]})
-    assert calls == [(["[%s] %s" % (E(ids[0]), store.content(ids[0]))],
-                      ["[%s] %s" % (E(i), store.content(i)) for i in ids[1:4]], "keep names")]
-    assert store.frontier("S") == [ids[0], r.new_block, ids[4]]  # c stays in the context, summary at first r position
-    assert store.render("S")[1].text == "[%s] the gist [sources: %s, %s, %s]" % (E(r.new_block), E(ids[1]), E(ids[2]), E(ids[3]))
-    assert store.targets(r.new_block, "summary") == ids[1:4] and store.targets(r.new_block, "context") == [ids[0]]
-    assert store.info(ids[2])["state"] == "summarized" and store.info(ids[2])["node"] == r.new_block
-    assert store.info(r.new_block)["kind"] == "summary"
-    lod, = ok(store, "LOD %s" % E(r.new_block))  # summary loads its sources
-    assert lod.content.count("[LOD") == 3
-
-
-def test_summarize_rejections(store):
-    ids = leaves(store, "S", 4)
-    rej(store, "SUM r=%s" % E(ids[0]), "no summariser")
-    rej(store, "SUM r=%s" % E(ids[0]), "not shorter", summariser=lambda c, r, f: "y" * 1000)
-    rej(store, "SUM r=%s,%s" % (E(ids[0]), E(ids[1])), "summariser failed: RuntimeError: boom",
-        summariser=lambda c, r, f: (_ for _ in ()).throw(RuntimeError("boom")))
-    rej(store, "SUM r=%s" % E(ids[0]), "returned no text", summariser=lambda c, r, f: "  ")
-    rej(store, "SUM r=%s" % E(ids[0] + 100), "unknown ID", summariser=shorten)
-    rej(store, "SUM r=%s" % E(ids[0]), "protected", summariser=shorten, protected={ids[0]})
-    rej(store, "SUM c=%s..%s r=%s" % (E(ids[0]), E(ids[2]), E(ids[1])), "overlap", summariser=shorten)
-    rej(store, "SUM c=%s r=%s" % (E(ids[0] + 100), E(ids[1])), "unknown ID", summariser=shorten)
-    assert store.frontier("S") == ids  # nothing changed
 
 
 def test_unused_reservations_are_marked(store):
@@ -401,7 +392,7 @@ def test_later_ops_see_earlier_ops_of_the_call(store):
 
 def test_every_inner_node_walks_to_original_leaves(store):
     ids = leaves(store, "S", 8)
-    s, = ok(store, "SUM r=%s..%s" % (E(ids[0]), E(ids[1])), summariser=shorten)
+    s, = ok(store, "FLD %s..%s a" % (E(ids[0]), E(ids[1])))
     f1, = ok(store, "FLD %s..%s a" % (E(s.new_block), E(ids[3])))
     f2, = ok(store, "FLD %s..%s b" % (E(ids[4]), E(ids[5])))
     top, = ok(store, "FLD %s..%s top" % (E(f1.new_block), E(f2.new_block)))
@@ -420,9 +411,9 @@ def test_every_inner_node_walks_to_original_leaves(store):
 def test_every_past_frontier_can_be_rebuilt(store):
     ids = leaves(store, "S", 6)
     history = [(o["op_id"], store.frontier("S"), [r.text for r in store.render("S")]) for o in store.op_log("S")]
-    for text in ("FLD %s,%s a" % (E(ids[0]), E(ids[1])), "LOD %s" % E(ids[1]), "SUM r=%s,%s" % (E(ids[2]), E(ids[3])),
-                 "DRP %s" % E(ids[2] + 100), "FLD %s..%s b" % (E(ids[4]), E(ids[5]))):
-        res = run(store, text, summariser=shorten)
+    for text in ("FLD %s,%s a" % (E(ids[0]), E(ids[1])), "LOD %s" % E(ids[1]), "FLD %s,%s b" % (E(ids[2]), E(ids[3])),
+                 "DRP %s" % E(ids[2] + 100), "FLD %s..%s c" % (E(ids[4]), E(ids[5]))):
+        res = run(store, text)
         history.append((res[0].op_id, store.frontier("S"), [r.text for r in store.render("S")]))
     for op_id, frontier, texts in history:
         assert store.frontier_at("S", op_id) == frontier
@@ -456,49 +447,6 @@ def test_stub_with_many_sources_shows_first_and_last(store):
     ids = leaves(store, "S", 6)
     r, = ok(store, "FLD %s..%s many" % (E(ids[0]), E(ids[5])))
     assert store.render("S")[0].text == "[%s = FLD %s..%s] many" % (E(r.new_block), E(ids[0]), E(ids[5]))
-
-
-def test_summariser_never_runs_while_write_lock_is_held(store, lynx_blocks_db):
-    import sqlite3
-    ids = leaves(store, "S", 4)
-    calls = []
-
-    def summariser(context, replace, focus):
-        other = sqlite3.connect(str(lynx_blocks_db), timeout=0.2)  # a write here fails if a transaction is open
-        other.execute("INSERT INTO usage (session, created_at) VALUES ('other', 0)")
-        other.commit()
-        other.close()
-        calls.append(1)
-        return "gist"
-
-    ok(store, "SUM r=%s,%s\nSUM r=%s,%s" % (E(ids[0]), E(ids[1]), E(ids[2]), E(ids[3])), summariser=summariser)
-    assert len(calls) == 2
-
-
-def test_invalid_sum_does_not_call_the_summariser(store):
-    ids = leaves(store, "S", 3)
-    calls = []
-
-    def summariser(c, r, f):
-        calls.append(1)
-        return "x"
-
-    rej(store, "SUM r=%s" % E(ids[0] + 100), "unknown ID", summariser=summariser)
-    rej(store, "SUM r=%s" % E(ids[0]), "protected", summariser=summariser, protected={ids[0]})
-    assert calls == []
-
-
-def test_sum_after_earlier_op_changed_its_blocks_is_rejected(store):
-    ids = leaves(store, "S", 4)
-    res = run(store, "FLD %s a\nSUM r=%s,%s\nSUM r=%s,%s" % (E(ids[0]), E(ids[0]), E(ids[1]), E(ids[2]), E(ids[3])),
-              summariser=shorten)
-    assert [r.status for r in res] == ["applied", "rejected", "applied"]
-    assert "blocks changed by an earlier op in this call; send SUM in a separate call" in res[1].reason
-    # a SUM that names a node created earlier in the same call cannot have been prepared either
-    more = leaves(store, "S", 3, "more")
-    f = ok(store, "FLD %s,%s b" % (E(more[0]), E(more[1])))[0]
-    res = run(store, "FLD %s,%s c\nSUM r=%s" % (E(f.new_block), E(more[2]), E(f.new_block)), summariser=shorten)
-    assert res[1].status == "rejected" and "earlier op" in res[1].reason
 
 
 def test_loaded_block_not_on_frontier_when_the_caller_delivers_it(store):
@@ -571,3 +519,11 @@ def test_lod_rejected_carries_no_loaded_size(store):
     r2 = rej(store, "LOD %s" % E(ids[0]), "already in the current context")
     assert r2.loaded_chars is None and r2.loaded_text == ""
     assert "loaded" not in (_ops_log(store)[-1] or {})
+
+def test_sum_line_is_rejected_without_rejecting_the_rest_of_the_call(store):
+    ids = leaves(store, "S", 2)
+    before = store.frontier("S")
+    res = run(store, "DRP %s\nSUM %s" % (E(ids[0]), E(ids[1])))
+    assert [r.status for r in res] == ["applied", "rejected"]
+    assert any("SUM was removed; fold blocks with FLD: FLD <ids> <stub>" in r.reason for r in res)
+    assert store.frontier("S") != before  # the DRP line was applied

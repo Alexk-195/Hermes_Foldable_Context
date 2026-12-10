@@ -1,5 +1,6 @@
 # @file_purpose Tests of SRC (tickets 1110, 1120): FTS5 index on write and backfill, AND/OR fallback, invalid syntax, ranking, forget-wins, in-context marking, LOD of hits across sessions, ops log, settings, time bounds (since/until, listing mode, now:/range: lines)
 # @keywords test_search SRC blocks_fts index_pending unindexed_count run_search analyse forgotten authorised_by bm25 snippet identifier tier OR fallback invalid syntax max_hits summary_chars cross-session LOD since until today yesterday relative dates listing mode now range
+import importlib.util
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
@@ -255,8 +256,9 @@ def test_run_context_ops_delivers_the_hits_in_the_tool_result(store):
 
 def test_tool_text_and_settings(monkeypatch, tmp_path):
     assert "SRC" in tool_description("tools_only")
-    from engine import SYSTEM_PROMPT_BLOCK
-    assert "SRC searches all stored blocks, also folded and dropped ones" in SYSTEM_PROMPT_BLOCK
+    if importlib.util.find_spec("agent") is not None:  # engine.py needs Hermes; the pure suite checks the rest
+        from engine import SYSTEM_PROMPT_BLOCK
+        assert "SRC searches all stored blocks, also folded and dropped ones" in SYSTEM_PROMPT_BLOCK
     assert DEFAULTS["search"] == {"max_hits": 10, "summary_chars": 300}
     monkeypatch.setenv("LYNX_BLOCKS_SEARCH_MAX_HITS", "3")
     monkeypatch.setenv("LYNX_BLOCKS_SEARCH_SUMMARY_CHARS", "99")

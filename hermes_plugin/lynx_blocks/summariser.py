@@ -1,6 +1,6 @@
-# @file_purpose The real SUM summariser: prompt, call through ctx.llm.complete with timeout, usage row; failure raises so the op is rejected
-# @keywords abstract build_abstract_messages build_shorten_messages cut_at_boundary ABSTRACT_SYSTEM_PROMPT ABSTRACT_MAX_CHARS ABSTRACT_TARGET_CHARS NoTextError max_chars LlmSummariser build_messages SUM_SYSTEM_PROMPT summariser ctx.llm complete PluginLlm timeout sum_model sum_max_tokens usage source sum decisions file paths error messages open points finish_reason length budget reasoning
-"""SUMMARIZE through ``ctx.llm.complete`` (ticket 1017; parent 1010 "SUMMARIZE in detail").
+# @file_purpose The ladder summariser: prompt, call through ctx.llm.complete with timeout, usage row; failure raises so the emergency fold is rejected
+# @keywords abstract build_abstract_messages build_shorten_messages cut_at_boundary ABSTRACT_SYSTEM_PROMPT ABSTRACT_MAX_CHARS ABSTRACT_TARGET_CHARS NoTextError max_chars LlmSummariser build_messages EMERGENCY_FOLD_SYSTEM_PROMPT summariser ctx.llm complete PluginLlm timeout sum_model sum_max_tokens usage source sum decisions file paths error messages open points finish_reason length budget reasoning
+"""Summarisation through ``ctx.llm.complete``, used to write emergency-ladder folds (ticket 1024).
 
 Pure Python, no Hermes imports: ``llm`` is any object with ``complete(messages, *, model, provider, max_tokens, timeout,
 purpose, ...)`` returning ``.text`` and ``.usage`` (Hermes' ``PluginLlm``; tests use a fake).
@@ -22,7 +22,7 @@ except ImportError:  # loaded as a top-level module (tests, loading by file path
 
 log = logging.getLogger("lynx_blocks.summariser")
 
-SUM_SYSTEM_PROMPT = (
+EMERGENCY_FOLD_SYSTEM_PROMPT = (
     "You write a summary of conversation blocks for an AI agent that will continue its work from your summary alone; "
     "the original blocks are put away and the agent cannot see them any more.\n"
     "Keep, precisely: decisions and the reasons given for them; file paths, function, class and variable names, commands "
@@ -37,7 +37,7 @@ SUM_SYSTEM_PROMPT = (
 
 
 def build_messages(context_texts, replace_texts, focus):
-    """The chat messages of one SUM call: system prompt, then background blocks (read only), blocks to summarise, focus."""
+    """The chat messages of one summariser call: system prompt, then background blocks (read only), blocks to summarise, focus."""
     parts = []
     if context_texts:
         parts.append("Background blocks (read only, to judge what matters; do NOT summarise them):\n\n"
@@ -46,7 +46,7 @@ def build_messages(context_texts, replace_texts, focus):
     if focus and focus.strip():
         parts.append("Focus requested by the agent: " + focus.strip())
     parts.append("Write the summary now.")
-    return [{"role": "system", "content": SUM_SYSTEM_PROMPT}, {"role": "user", "content": "\n\n".join(parts)}]
+    return [{"role": "system", "content": EMERGENCY_FOLD_SYSTEM_PROMPT}, {"role": "user", "content": "\n\n".join(parts)}]
 
 
 ABSTRACT_TARGET_CHARS = 1000  # target length asked of the model (ticket 1036)
@@ -122,7 +122,7 @@ def _no_text_message(result, max_tokens):
 
 
 class LlmSummariser:
-    """Callable for SUM. ``llm``: object with ``complete`` or a zero-argument callable returning one (resolved at call
+    """Callable for the summariser. ``llm``: object with ``complete`` or a zero-argument callable returning one (resolved at call
     time, so a late-bound host handle works). ``on_usage(result, input_chars, seconds)`` records the usage row."""
 
     def __init__(self, llm, *, model=None, provider=None, timeout=DEFAULTS["sum"]["timeout"],
@@ -150,7 +150,7 @@ class LlmSummariser:
         return self._complete(messages, timeout, "lynx_blocks.sum", self.on_usage)
 
     def abstract(self, text, timeout=None, on_usage=None, max_tokens=None):
-        """The abstract of one large block (ticket 1025): same call path as SUM (timeout, thread, model settings), own prompt
+        """The abstract of one large block (ticket 1025): same call path as the ladder summariser (timeout, thread, model settings), own prompt
         and purpose ``lynx_blocks.abstract``. ``on_usage(result, input_chars)`` (default ``self.on_usage``) records the usage row.
         ``max_tokens`` overrides the budget of this call (ticket 1036: the worker doubles it after a no-text failure).
         An answer above ``self.max_chars`` is shortened once by the model (the too-long abstract alone is sent); if it is

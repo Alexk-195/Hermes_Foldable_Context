@@ -1,5 +1,5 @@
-# @file_purpose Tests of ticket 1017 that import Hermes: notice through the real pre_llm_call collector, in-loop notice as request-only last message of select_context (ticket 1070), engine re-arm and SUM through a fake ctx.llm, register(ctx) wiring
-# @keywords test_notices_hermes _collect_pre_llm_call_context _apply_transform_tool_result_hook CallIds sent bytes cache prefix engine SUM fake ctx.llm get_plugin_context_engine llm_handle register ctx collector update_from_response rearm
+# @file_purpose Tests of ticket 1017 that import Hermes: notice through the real pre_llm_call collector, in-loop notice as request-only last message of select_context (ticket 1070), engine re-arm and cache accounting through a fake ctx.llm, register(ctx) wiring
+# @keywords test_notices_hermes _collect_pre_llm_call_context _apply_transform_tool_result_hook CallIds sent bytes cache prefix engine fake ctx.llm get_plugin_context_engine llm_handle register ctx collector update_from_response rearm
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -198,31 +198,6 @@ def test_update_from_response_rearms_on_real_tokens_and_logs_window(wired):
     assert row["window_tokens"] == WINDOW and row["source"] == "main" and row["op_id"] == eng.store().latest_op_id(SID)
 
 
-def test_sum_through_the_engine_uses_ctx_llm_and_logs_usage():
-    llm = FakeLlm()
-    eng = make(llm=llm)
-    host = Host(eng)
-    fill(host)
-    ids = ids_in(host.request())
-    out = host.tool("SUM r=%s..%s keep file names" % (ids[2], ids[5]))
-    assert "line 1 SUM applied" in out, out
-    assert llm.calls and "tool result 0" in llm.calls[0][0][1]["content"] and "keep file names" in llm.calls[0][0][1]["content"]
-    assert any("Summary: kept decision D1" in str(m["content"]) for m in host.request())
-    rows = eng.store().conn.execute("SELECT * FROM usage WHERE source='sum'").fetchall()
-    assert len(rows) == 1 and rows[0]["prompt_tokens"] == 321 and rows[0]["op_id"] is not None
-
-
-def test_sum_failure_through_the_engine_rejects(monkeypatch):
-    eng = make(llm=FakeLlm(error=RuntimeError("boom")))
-    host = Host(eng)
-    fill(host)
-    ids = ids_in(host.request())
-    before = ids_in(host.request())
-    out = host.tool("SUM r=%s..%s x" % (ids[2], ids[5]))
-    assert "SUM rejected: summariser failed: RuntimeError: boom" in out
-    assert ids_in(host.request())[:len(before)] == before  # only the context_ops call and its result were added
-
-
 def test_engine_loaded_by_the_context_engine_loader_finds_ctx_llm_through_the_plugin_system(monkeypatch):
     llm = FakeLlm()
     registered = SimpleNamespace(llm=llm, name="lynx_blocks")  # the instance the general plugin system registered
@@ -233,11 +208,6 @@ def test_engine_loaded_by_the_context_engine_loader_finds_ctx_llm_through_the_pl
     assert eng.clone_for_agent().llm_handle() is llm
     monkeypatch.setattr(plugins, "get_plugin_context_engine", lambda: None)
     assert eng.llm_handle() is None
-    host = Host(eng)
-    fill(host)
-    ids = ids_in(host.request())
-    out = host.tool("SUM r=%s..%s x" % (ids[2], ids[5]))
-    assert "SUM rejected: summariser failed: RuntimeError: no ctx.llm available" in out and "plugins.enabled" in out
 
 
 def test_register_wires_engine_llm_and_both_hooks():
@@ -340,5 +310,5 @@ def test_system_prompt_block_is_short_stable_and_names_the_notice_wording():
     assert len(SYSTEM_PROMPT_BLOCK) <= 600
     assert make().system_prompt_block() == SYSTEM_PROMPT_BLOCK
     assert notices_mod.NOTICE_PREFIX in SYSTEM_PROMPT_BLOCK
-    for word in ("context_ops", "read_file", "tool_search", "tool_call", "FLD", "LOD", "DRP", "SUM"):
+    for word in ("context_ops", "read_file", "tool_search", "tool_call", "FLD", "LOD", "DRP"):
         assert word in SYSTEM_PROMPT_BLOCK
