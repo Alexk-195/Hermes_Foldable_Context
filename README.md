@@ -1,10 +1,10 @@
 # Context-Folding: persistent context trees for Hermes agents
 
-The agent is in charge of its own memory. No outside process silently rewrites its history: Lynx Blocks lets the model itself run long tasks — hours, thousands of messages, tool-loop after tool-loop — without uncontrolled automatic compaction firing from the outside. Compaction becomes a deliberate, stepwise act performed by the very mind that needs the knowledge: fold what is cold, keep what is hot, restore anything on demand. Every cut is precise (block by block, line by line), every cut is recorded, and nothing is ever lost — folded content stays one `LOD` away.
+The agent is in charge of its own memory. No outside process silently rewrites its history: Hermes Foldable Context (HFC) lets the model itself run long tasks — hours, thousands of messages, tool-loop after tool-loop — without uncontrolled automatic compaction firing from the outside. Compaction becomes a deliberate, stepwise act performed by the very mind that needs the knowledge: fold what is cold, keep what is hot, restore anything on demand. Every cut is precise (block by block, line by line), every cut is recorded, and nothing is ever lost — folded content stays one `LOD` away.
 
 As far as we know, this is new: agents have never before edited their own context live, inside a production harness, as part of ordinary tool use — measuring fill levels, receiving step-by-step nudges, and compacting their own window exactly as much as the moment requires. No separate summariser guessing what the next turn needs, no 90 % cliff where the harness panics and rewrites everything. The model simply keeps its own house in order, continuously, while the work proceeds.
 
-Lynx Blocks is a Hermes Agent `ContextEngine` plugin that keeps conversation knowledge in a persistent, traceable tree. The active context is the tree frontier: `FLD` folds blocks into stubs, `SUM` creates summaries, `LOD` restores blocks, and `DRP` removes them from active context without deleting them.
+HFC is a Hermes Agent `ContextEngine` plugin that keeps conversation knowledge in a persistent, traceable tree. The active context is the tree frontier: `FLD` folds blocks into stubs, `SUM` creates summaries, `LOD` restores blocks, and `DRP` removes them from active context without deleting them.
 
 The main model applies operations immediately through the `context_ops` tool. Block content is stored in read-only Markdown files; SQLite stores IDs, metadata, references, and the operation log.
 
@@ -14,7 +14,7 @@ Tooling: `./context.py` prints the project overview for agents (see `CLAUDE.md`)
 
 A long-running agent session accumulates tool results, file reads and reasoning until the context window is full. The standard remedy — automatic compaction by a separate model call — is lossy and untraceable: the summary is written without knowing what the next turn needs, and the original facts are gone afterwards.
 
-Lynx Blocks takes the opposite approach: the model edits its own context. The context sent at every request is the frontier of a persistent, append-only tree of *knowledge blocks*. Leaves are the original messages (user, assistant, tool). Inner nodes are fold stubs and summaries over their children. The model moves the frontier with short line-based operations on a `context_ops` tool:
+HFC takes the opposite approach: the model edits its own context. The context sent at every request is the frontier of a persistent, append-only tree of *knowledge blocks*. Leaves are the original messages (user, assistant, tool). Inner nodes are fold stubs and summaries over their children. The model moves the frontier with short line-based operations on a `context_ops` tool:
 
 - `FLD <ids> <stub>` — fold blocks into a short stub (about 500 chars)
 - `LOD <ids>` — load folded content back (whole blocks or line ranges)
@@ -49,7 +49,7 @@ Limits, stated honestly in the paper: no A/B comparison against the unmodified h
 
 - `hermes_plugin/lynx_blocks/` — the plugin (engine, DSL, store, search, settings)
 - `docs/figures/` — hand-written SVG figures of the method (see `docs/figures/README.md`)
-- `docs/paper/` — the lynx_blocks paper (LaTeX)
+- `docs/paper/` — the HFC paper (LaTeX)
 - `tickets/` — ticket history (open and done), the project's working log
 - `scripts/` — helper scripts (context build, echo-rate analysis, live op watcher)
 - `context.py` — prints the project overview for AI agents (see `CLAUDE.md`)

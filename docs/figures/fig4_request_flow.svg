@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- @file_purpose Figure 4: request flow in Hermes with lynx_blocks: turn assembly, select_context, provider call, tool calls, context_ops, block store, tool loop with the trailing cleanup request
+<!-- @file_purpose Figure 4: request flow in Hermes with HFC: turn assembly, select_context, provider call, tool calls, context_ops, block store, tool loop with the trailing cleanup request
      @keywords lynx_blocks request flow Hermes select_context handle_tool_call context_ops tool loop trailing cleanup request pre_llm_call update_from_response SQLite store
      Hand-written SVG 1.1; no external fonts/images; sans-serif; grayscale-safe. -->
 <svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 980 456" font-family="sans-serif">
@@ -102,7 +102,7 @@
   <g font-size="10" fill="#333">
     <text x="30" y="151" font-weight="bold" fill="#111">At turn start</text>
     <text x="30" y="168">· the system prompt carries the fixed</text>
-    <text x="44" y="181">lynx_blocks block (cache-stable)</text>
+    <text x="44" y="181">HFC block (cache-stable)</text>
     <text x="30" y="198">· pre_llm_call hook: if fill ≥ 50 %, a cleanup</text>
     <text x="44" y="211">request is appended to the user message</text>
   </g>

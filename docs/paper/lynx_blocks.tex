@@ -1,5 +1,5 @@
-% @file_purpose LaTeX source of the lynx_blocks paper (the method implemented in tickets 1000-1050); built to lynx_blocks.pdf with latexmk -pdf
-% @keywords lynx_blocks knowledge blocks context_ops FLD LOD DRP SUM Hermes ContextEngine agent context compaction tree frontier fold stub summary abstract evaluation
+% @file_purpose LaTeX source of the HFC paper (the method implemented in tickets 1000-1050); built to lynx_blocks.pdf with latexmk -pdf
+% @keywords HFC lynx_blocks knowledge blocks context_ops FLD LOD DRP SUM Hermes ContextEngine agent context compaction tree frontier fold stub summary abstract evaluation
 \documentclass[11pt,a4paper]{article}
 \usepackage[margin=2.4cm]{geometry}
 \usepackage[T1]{fontenc}
@@ -42,7 +42,7 @@ Persistent, Traceable Knowledge Blocks for Long-Running Agent Sessions}}
 \begin{abstract}
 Long-running agent sessions on a cheap model hit the context window, and the standard remedy --- automatic,
 lossy compaction by a separate model call --- throws away exactly the structure the agent still needs, with no
-trace of what was removed. We present \emph{lynx\_blocks}, a context engine for the Hermes Agent harness in
+trace of what was removed. We present \emph{Hermes Foldable Context (HFC)}, a context engine for the Hermes Agent harness in
 which the model edits its own context through a small tool, \texttt{context\_ops}, using short line-based
 operations on a persistent, append-only tree of \emph{knowledge blocks}. Nothing is ever deleted: folds and
 summaries move the context frontier up the tree, loads bring content back down, and every operation, applied
@@ -69,7 +69,7 @@ separate model call rewrites the history into a shorter summary --- is lossy in 
 summary is written by a model that does not know what the next turn will need, nothing records what the
 summary replaced, and the individual facts are unrecoverable afterwards.
 
-The idea behind lynx\_blocks is different: \emph{the model edits its own context}. The context given to the
+The idea behind HFC is different: \emph{the model edits its own context}. The context given to the
 model at every request is the \emph{frontier} of a persistent tree of knowledge blocks. Leaves are the
 original messages (user, assistant, tool). Inner nodes are fold stubs and summaries over their children.
 The model moves the frontier with short operations on a \texttt{context\_ops} tool: fold blocks into a stub
@@ -79,7 +79,7 @@ deleted from the store; a dropped block stays loadable. The engine that decides 
 stored is a Hermes Agent \emph{ContextEngine} plugin, so the mechanism is swappable and the host harness
 remains in charge of everything else (provider calls, tools, sessions, cache policy).
 
-This paper describes the method as implemented and measured in tickets 1000--1050 of the lynx\_blocks
+This paper describes the method as implemented and measured in tickets 1000--1050 of the HFC
 project. All numbers come from ticket results or from read-only queries of the run databases; we do not
 report numbers we did not measure. Section~\ref{sec:related} surveys how other harnesses compact context.
 Section~\ref{sec:method} presents the method. Section~\ref{sec:impl} describes the implementation.
@@ -141,8 +141,8 @@ any non-determinism breaks the prompt cache on every turn (ticket 1001).
 
 The default compaction strategy in all surveyed harnesses is summarisation: a model call rewrites the
 history, the originals are archived or discarded, and the session continues from the summary. This is simple
-and robust, and it is what lynx\_blocks uses as a \emph{fallback} inside its emergency folds (headline
-stubs) and as a first-class operation (\texttt{SUM}). The differences are: summaries in lynx\_blocks are
+and robust, and it is what HFC uses as a \emph{fallback} inside its emergency folds (headline
+stubs) and as a first-class operation (\texttt{SUM}). The differences are: summaries in HFC are
 \emph{blocks in a tree} with explicit source edges, not replacements without provenance; the model decides
 \emph{what} to summarise and \emph{when}; and the originals are never deleted, so a summary can always be
 checked or expanded. We are not aware of prior work that gives the model line-based, immediate, recorded
@@ -172,7 +172,7 @@ Figure~\ref{fig:tree} shows a small tree before and after a \texttt{FLD} and a \
 \begin{figure}[t]
 \centering
 \includegraphics[width=\textwidth]{fig1_block_tree.pdf}
-\caption{The stored, append-only block tree (leaves, FLD nodes, a SUM node; frontier blocks in bold outline) and the request \texttt{select\_context} renders from the frontier (system prompt with the fixed lynx\_blocks block, visible blocks in full, summaries as a short user message), without rewriting stored blocks. Source: \texttt{docs/figures/fig1\_block\_tree.svg}.}
+\caption{The stored, append-only block tree (leaves, FLD nodes, a SUM node; frontier blocks in bold outline) and the request \texttt{select\_context} renders from the frontier (system prompt with the fixed HFC block, visible blocks in full, summaries as a short user message), without rewriting stored blocks. Source: \texttt{docs/figures/fig1\_block\_tree.svg}.}
 \label{fig:tree}
 \end{figure}
 
@@ -361,7 +361,7 @@ Figure~\ref{fig:pipeline} shows how the engine sits inside a Hermes request.
 \section{Implementation}
 \label{sec:impl}
 
-\textbf{Plugin shape.} lynx\_blocks is a Hermes Agent \emph{ContextEngine} plugin
+\textbf{Plugin shape.} HFC is a Hermes Agent \emph{ContextEngine} plugin
 (\texttt{hermes\_plugin/lynx\_blocks/}). It implements \texttt{select\_context} (request-only rendering and
 frontier diff), \texttt{compress} (the emergency ladder, durable commit at turn start), hooks
 (\texttt{pre\_llm\_call} for notices on user messages, \texttt{transform\_tool\_result} for in-loop notices
@@ -478,7 +478,7 @@ and the A/B measurement with and without the plugin.
 \section{Conclusion}
 \label{sec:conclusion}
 
-lynx\_blocks demonstrates that a cheap model can manage its own context as a persistent, traceable tree of
+HFC demonstrates that a cheap model can manage its own context as a persistent, traceable tree of
 knowledge blocks: the frontier moves up with folds and summaries, content comes back with loads, nothing is
 deleted, and every operation is recorded. The mechanism is a drop-in Hermes Agent ContextEngine; the host
 is unmodified. Live runs show the model reacting correctly to fill-level notices (87k $\rightarrow$ 64k
@@ -490,7 +490,7 @@ with all fixes in place.
 
 \section*{License}
 
-The lynx\_blocks software and this paper are released under the MIT License; see \texttt{LICENSE} in the
+The HFC software and this paper are released under the MIT License; see \texttt{LICENSE} in the
 repository root.
 
 \begin{thebibliography}{9}

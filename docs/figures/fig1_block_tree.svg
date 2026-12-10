@@ -76,7 +76,7 @@
 
   <rect x="560" y="80" width="390" height="40" fill="#ffffff" stroke="#999" stroke-dasharray="4 3"/>
   <text x="570" y="96" font-size="10.5" font-weight="bold" fill="#111">system prompt</text>
-  <text x="570" y="111" font-size="10" fill="#333">head as Hermes built it, with the fixed lynx_blocks block</text>
+  <text x="570" y="111" font-size="10" fill="#333">head as Hermes built it, with the fixed HFC block</text>
 
   <rect x="560" y="128" width="390" height="44" fill="#e6e6e6" stroke="#1d3557" stroke-width="1.6"/>
   <text x="570" y="146" font-size="10.5" font-weight="bold" fill="#111">[B-1] user message</text>
