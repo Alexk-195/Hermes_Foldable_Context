@@ -6,3 +6,4 @@ description: "Block-based context editing: persistent knowledge tree, block IDs 
 provides_hooks:
   - pre_llm_call
   - transform_tool_result
+  - transform_llm_output

@@ -111,7 +111,7 @@ class EngineConfig:
       (leaves above this size get one), ``model`` / ``provider``, ``timeout`` seconds, ``max_tokens``, ``parallel`` calls at once;
     * ``search_*`` (ticket 1110, file section ``search``): ``max_hits`` (``LYNX_BLOCKS_SEARCH_MAX_HITS``, default 10) hits of one
       ``SRC`` and ``summary_chars`` (``LYNX_BLOCKS_SEARCH_SUMMARY_CHARS``, default 300) characters of the summary of a hit;
-    * ``id_style`` (``LYNX_BLOCKS_ID_STYLE``, default ``prefix``; ticket 1023): where the block ID is rendered, ``prefix`` (start of
+    * ``id_style`` (``LYNX_BLOCKS_ID_STYLE``, default ``tools_only``; ticket 1023): where the block ID is rendered, ``prefix`` (start of
       every message), ``suffix`` (line ``\u27e6B-x\u27e7`` after every message) or ``tools_only`` (no ID on assistant messages);
     * ``sum_stub``: use the built-in :func:`stub_summariser` instead of the model call (``LYNX_BLOCKS_SUM_STUB=1``; development);
     * ``chars_per_token`` (``LYNX_BLOCKS_CHARS_PER_TOKEN``, default 4): characters per token of the own fill estimate

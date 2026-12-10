@@ -1,4 +1,4 @@
-# @file_purpose SRC op (ticket 1110): safe FTS5 query building, AND/OR fallback, ranking with an exact-match tier, forget-wins exclusion, hit lines with summary and snippet
+# @file_purpose SRC op (ticket 1110): safe FTS5 query building, AND/OR fallback, ranking with an exact-match tier, no exclusion of u=-dropped blocks, hit lines with summary and snippet
 # @keywords search SRC FTS5 blocks_fts bm25 snippet MATCH query AND OR fallback authorised_by u= hits max_hits summary_chars (in context) LOD to load identifier tokenizer porter unicode61 abstract
 """Full-text search over the stored blocks (ticket 1110; the index itself lives in :mod:`tree_store`).
 

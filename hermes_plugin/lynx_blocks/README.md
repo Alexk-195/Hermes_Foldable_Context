@@ -1,6 +1,6 @@
 # lynx_blocks — Hermes ContextEngine plugin
 
-Persistent, traceable context trees for long-running Hermes agent sessions. The model edits its own context through a `context_ops` tool; nothing is ever deleted, and every operation, applied or rejected, is logged.
+Persistent, traceable context trees for long-running Hermes agent sessions. The model edits its own context through a `context_ops` tool; nothing is ever deleted from the store (DRP, also with `u=`, removes blocks only from the context, not from the store), and every operation, applied or rejected, is logged.
 
 ## What it does
 
