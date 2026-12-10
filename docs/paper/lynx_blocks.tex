@@ -49,12 +49,17 @@ summaries move the context frontier up the tree, loads bring content back down, 
 or rejected, is recorded. The tree lives in SQLite with read-only content files; block IDs are typo-safe.
 We describe the method, the DSL, the storage invariants, the rendering and protection rules, and the emergency
 machinery (fill-level notices, in-loop folds, abstracts of large leaves) that keeps a session alive inside tool
-loops. We summarise the achievements: sustained long sessions with a 92.4\% cache-read rate over 23.59M prompt
-tokens, in-loop compaction control inside tool loops, notice-following by the model at flex-tier prices, and zero
-echoed block IDs after a rendering change --- several of these were driven by failures observed in live runs
-(reasoning models silently consuming abstract budgets, echoed block IDs, a three-attempt compression cap that left
-tool loops uncontrolled) and fixed. Limits and open questions are stated explicitly; no A/B comparison against the
-unmodified harness exists yet.
+loops. Model-directed folding and self-managed memory are not new (AgentFold, Context-Folding, MemGPT/Letta,
+provider-side context editing); what HFC adds is a lossless, addressable and searchable block store behind such
+operations, as a swappable engine of an existing harness that needs a few small host hooks. The evidence so far
+is anecdotal: a handful of live runs and scripted tests, no controlled evaluation. We report what was observed
+--- one 95-minute session (299 calls, 23.59M prompt tokens, 92.4\% read from cache, but with a tool loop that grew
+to 215k tokens, three times the emergency line, before the in-loop fold existed), mixed notice-following on a small
+model, 38 of the model's 101 operations rejected, and zero echoed block IDs after a rendering change ---
+and the failures that drove the design (reasoning models silently consuming abstract budgets, echoed block IDs,
+a three-attempt compression cap that left tool loops uncontrolled). Whether model-chosen folds beat a rule-based
+fold of the oldest blocks, and what they cost in cache writes, is unmeasured; the ablation that would answer it
+is stated as future work.
 \end{abstract}
 
 \tableofcontents
@@ -77,17 +82,97 @@ The model moves the frontier with short operations on a \texttt{context\_ops} to
 blocks (\texttt{SUM}). Operations are executed immediately and recorded, applied or rejected. Nothing is ever
 deleted from the store; a dropped block stays loadable. The engine that decides what is shown and what is
 stored is a Hermes Agent \emph{ContextEngine} plugin, so the mechanism is swappable and the host harness
-remains in charge of everything else (provider calls, tools, sessions, cache policy).
+remains in charge of everything else (provider calls, tools, sessions, cache policy). The plugin does need a
+few small additions to the host, listed in Section~\ref{sec:impl}.
 
-This paper describes the method as implemented and measured in tickets 1000--1050 of the HFC
-project. All numbers come from ticket results or from read-only queries of the run databases; we do not
-report numbers we did not measure. Section~\ref{sec:related} surveys how other harnesses compact context.
+The idea that a model manages its own context is not ours (Section~\ref{sec:priorart}). The contribution of
+this paper is narrower: folds are \emph{lossless and addressable} (every folded block can be loaded back by
+its ID and found by full-text search), every operation is recorded, and the whole mechanism runs as an
+engine of an existing harness on a prompted, untrained model.
+
+This paper describes the method as implemented in tickets 1000--1130 of the HFC
+project, and what was observed in a few live runs. All numbers come from ticket results or from read-only
+queries of the run databases; we do not report numbers we did not measure. There is no controlled
+evaluation yet. Section~\ref{sec:related} surveys prior work and how other harnesses compact context.
 Section~\ref{sec:method} presents the method. Section~\ref{sec:impl} describes the implementation.
-Section~\ref{sec:eval} summarises the achievements. Section~\ref{sec:limits} states the limits honestly.
-Section~\ref{sec:conclusion} concludes.
+Section~\ref{sec:eval} reports the observations. Section~\ref{sec:limits} states the limits, the threats to
+validity and the planned evaluation. Section~\ref{sec:conclusion} concludes.
 
 \section{Related work}
 \label{sec:related}
+
+\subsection{Model-directed and rule-based context management}
+\label{sec:priorart}
+
+The project's own design review (ticket 1000, review) collected the following prior work. HFC builds on
+these ideas; it does not replace them.
+
+\textbf{Self-managed memory.} MemGPT~\cite{memgpt} lets the main agent move information between its context
+and external storage through function calls, in the manner of an operating system paging memory. This is
+the same basic move as \texttt{FLD}/\texttt{LOD}. Its successor Letta later moved memory management into a
+separate background (``sleep-time'') agent~\cite{letta}, reporting that memory built up inside the main loop
+became disorganised and slowed responses. HFC keeps the management in the main loop, which is the choice
+Letta moved away from; our mixed notice-following results (Section~\ref{sec:eval}) are consistent with that
+concern.
+
+\textbf{Folding by the agent itself.} AgentFold~\cite{agentfold} has a web agent fold its own history
+proactively, at several scales. Context-Folding~\cite{contextfolding} lets an agent branch into a sub-task and
+fold the branch into a short result on return. Both are the closest prior work to \texttt{FLD}, even in
+name, and both \emph{train} the model for the behaviour (fine-tuning, reinforcement learning). HFC uses a
+prompted, untrained model, which is a weaker setting; we have no evidence that a prompted model folds as
+well as a trained one.
+
+\textbf{Rule-based pruning.} Lindenbauer et al.~\cite{complexitytrap} show that simply masking old tool
+observations is about as effective as LLM summarisation for agent context management, at lower cost.
+Anthropic's context editing~\cite{anthropicedit} clears the oldest tool results on the provider side above a
+token trigger, keeps the newest ones, and has a minimum amount to clear so that breaking the prompt cache is
+worth it; the model-driven part there is a separate memory tool that writes notes to files, not editing of
+the transcript. These are hard baselines for HFC: most context growth is tool output, which a rule can find
+without asking the model. HFC's own emergency ladder (Section~\ref{sec:method}) is such a rule. Whether the
+model's choices add anything over it is the open question of this work.
+
+\textbf{Sub-agents and retrieval.} Delegating exploration to sub-agents keeps its trace out of the main
+context altogether, and retrieval over stored history (as \texttt{SRC} does with full-text search) is a
+standard memory technique. Neither is new here.
+
+\textbf{Practical systems.} Several deployed systems manage context inside the agent loop. One line each,
+with the overlap stated plainly:
+\begin{itemize}
+\item \emph{MemGPT / Letta}~\cite{memgpt,letta}: the agent pages memory in and out with function calls;
+Letta adds editable memory blocks and background memory agents. \emph{Overlaps strongly} with
+\texttt{FLD}/\texttt{LOD}/\texttt{SRC}; HFC differs in addressing the transcript itself by block ID and in
+keeping an append-only provenance tree.
+\item \emph{Anthropic context editing and memory tool}~\cite{anthropicedit}: provider-side clearing of old
+tool results by rule, plus a file-based memory tool the model writes to. Overlaps with HFC's emergency
+ladder (rule-based, oldest first); differs in that cleared results are gone from the request and are not
+loadable by ID, and in that the model does not choose what is cleared.
+\item \emph{OpenHands condensers}~\cite{openhands}: a configurable condenser shortens the event history
+(for example by masking old observations or by an LLM summary) while the full event stream stays stored.
+Overlaps in keeping the originals and showing a reduced view; differs in that the condenser is a
+harness policy, not operations the model addresses to individual blocks.
+\item \emph{Claude Code and Codex auto-compaction}~\cite{claudecode,codexcli}: near the window limit (or on a
+manual command) the harness replaces the history by a model-written summary. This is the standard
+remedy HFC argues against in the introduction; HFC's emergency summaries overlap with it, with the
+difference that sources stay loadable.
+\item \emph{Hermes Agent and opencode compaction} (tickets 1002, 1003): the same summarisation approach in
+the two harnesses we analysed most closely; Hermes' compressor also prunes old tool results by rule.
+\item \emph{LangGraph / LangMem}~\cite{langmem}: library building blocks for agent memory: message trimming
+and summarisation, a persistent store, and tools with which an agent writes and searches long-term
+memories. Overlaps with \texttt{SRC} and with the idea of memory as tool calls; differs in that it stores
+extracted memories, not a lossless tree of the transcript.
+\item \emph{AgentFold, Context-Folding}~\cite{agentfold,contextfolding}: research systems in which the model
+folds its own history. \emph{Overlap strongly} with \texttt{FLD} and \texttt{SUM}; they are trained for it and
+evaluated on benchmarks, HFC is neither.
+\end{itemize}
+We describe these systems from their public documentation and papers as we understand them; none of them
+was run or measured for this paper.
+
+\textbf{What differs in HFC.} Folds are lossless: the original blocks stay in an append-only store with
+provenance edges, loadable by ID and searchable. Operations are line-based, executed at once and logged,
+also when rejected. The mechanism is an engine plugin of an existing open-source harness. These are
+engineering differences; we do not claim that the idea of a model editing its own context is new.
+
+\subsection{Harness survey}
 
 We surveyed how six open-source agent harnesses manage or compact context, using the Lynx index as the
 source of evidence (file, line, UID; tickets 1001--1003). Table~\ref{tab:harnesses} summarises the findings.
@@ -145,8 +230,9 @@ and robust, and it is what HFC uses as a \emph{fallback} inside its emergency fo
 stubs) and as a first-class operation (\texttt{SUM}). The differences are: summaries in HFC are
 \emph{blocks in a tree} with explicit source edges, not replacements without provenance; the model decides
 \emph{what} to summarise and \emph{when}; and the originals are never deleted, so a summary can always be
-checked or expanded. We are not aware of prior work that gives the model line-based, immediate, recorded
-context-editing operations on a persistent block tree inside a production agent harness.
+checked or expanded. The work in Section~\ref{sec:priorart} covers model-directed folding and self-managed
+memory; the combination of line-based, immediate, recorded operations with a lossless persistent block tree
+inside an existing harness is the part we did not find elsewhere, and we have not searched exhaustively.
 
 \section{Method}
 \label{sec:method}
@@ -191,7 +277,7 @@ operation (\texttt{line N CODE applied} / \texttt{line N CODE rejected: reason})
 \toprule
 Op & Arguments & Effect \\
 \midrule
-\texttt{FLD} & \texttt{ids [focus]} & Replace the blocks by one stub; the focus becomes the stub text
+\texttt{FLD} & \texttt{ids stub} & Replace the blocks by one stub; the model writes the stub text
 (recommended $\le$ 500 chars, hard limit 1500). Group folds of stubs are allowed. \\
 \texttt{LOD} & \texttt{ids [r=ids]} & Load content back. Whole blocks, ranges \texttt{B-a..B-d}, and line
 ranges \texttt{B-x:<from>-<to>} / \texttt{B-x:<from>-}. A range already in the context is not loaded twice;
@@ -330,7 +416,7 @@ start or end of assistant text before it is stored or shown.
 \end{figure}
 
 The engine estimates the fill level of the window itself (characters per token, default 4) and compares it
-against configurable lines: \texttt{cleanup\_fraction} (default 0.65; above it the model gets a cleanup
+against configurable lines: \texttt{cleanup\_fraction} (default 0.50; above it the model gets a cleanup
 notice) and \texttt{emergency\_fraction} (default 0.90; above it the engine folds the oldest unprotected
 blocks itself). Notices fire once per crossing and re-arm only when the fill falls below the line; with
 \texttt{notice\_step} (default 0.10 of the window) a notice repeats at each further step, worded more
@@ -363,12 +449,30 @@ Figure~\ref{fig:pipeline} shows how the engine sits inside a Hermes request.
 
 \textbf{Plugin shape.} HFC is a Hermes Agent \emph{ContextEngine} plugin
 (\texttt{hermes\_plugin/lynx\_blocks/}). It implements \texttt{select\_context} (request-only rendering and
-frontier diff), \texttt{compress} (the emergency ladder, durable commit at turn start), hooks
-(\texttt{pre\_llm\_call} for notices on user messages, \texttt{transform\_tool\_result} for in-loop notices
-and the re-read hint, \texttt{transform\_llm\_output} for echo stripping), and the \texttt{context\_ops}
-tool with its schema and description. Hermes itself is unmodified; every compaction path of the host ends in
+frontier diff; since ticket 1070 it also appends the in-loop cleanup notice as a request-only last message),
+\texttt{compress} (the emergency ladder, durable commit at turn start), hooks
+(\texttt{pre\_llm\_call} for notices on user messages, \texttt{transform\_tool\_result} for the re-read hint,
+\texttt{transform\_llm\_output} for echo stripping), and the \texttt{context\_ops}
+tool with its schema and description. Every compaction path of the host ends in
 the engine's \texttt{compress()} (ticket 1002), and the engine's own in-loop fold runs before Hermes'
 pre-API pressure check so that Hermes' shared three-attempt budget is not consumed (ticket 1022).
+
+\textbf{Host-side hooks.} Hermes is \emph{not} unmodified. The plugin runs on a development branch of Hermes
+with four local commits on top of upstream (21 files, about 680 added lines including tests and
+documentation), none of them merged upstream:
+\begin{itemize}
+\item \texttt{ContextEngine.system\_prompt\_block()} (default empty): a fixed text of the engine in the system
+prompt, and the tool-search bridge (\texttt{tool\_search}, \texttt{tool\_describe}, \texttt{tool\_call}) made
+aware of the engine's tools. Without this the small model looked for \texttt{context\_ops} through the bridge,
+was told it did not exist, and never called it (ticket 1080).
+\item \texttt{ContextEngine.display\_usage()} (default \texttt{None}): the status bar shows the size of the
+rendered request instead of the unfolded stored rows (ticket 1130).
+\item \texttt{service\_tier: flex} on the OpenRouter route (ticket 1041). This is not part of the method; it
+only made the runs cheap.
+\end{itemize}
+The engine also imports a few private Hermes helpers (the real-user-message test, the rough token
+estimate, the compression timeout) and relies on host behaviour that is not a documented contract, so it
+is tied to the Hermes version it was developed against.
 
 \textbf{Flex tier on OpenRouter (ticket 1041).} The dev Hermes runs on
 \texttt{thinkingmachines/\allowbreak inkling-2-small} via OpenRouter with \texttt{agent.service\_tier: flex}; the
@@ -383,7 +487,7 @@ malformed files are logged and ignored; edits take effect without a restart (mti
 before \texttt{select\_context} and before each \texttt{context\_ops} call). The file is read with PyYAML
 only; a missing file needs no PyYAML; without PyYAML and with a file present, exactly one error is logged
 and defaults plus environment are used (ticket 1050). A missing file uses defaults. Key settings and
-defaults: \texttt{cleanup\_fraction} 0.65, \texttt{emergency\_fraction} 0.90, \texttt{emergency\_target}
+defaults: \texttt{cleanup\_fraction} 0.50, \texttt{emergency\_fraction} 0.90, \texttt{emergency\_target}
 0.50, \texttt{notice\_step} 0.10, \texttt{emergency\_in\_loop} true, \texttt{protect\_users} 2,
 \texttt{protect\_pairs} 3, \texttt{chars\_per\_token} 4, \texttt{id\_style} \texttt{tools\_only},
 \texttt{sum.max\_tokens} 8000, \texttt{abstract.max\_tokens} 4000, \texttt{abstract.max\_chars} 1500,
@@ -396,43 +500,138 @@ changed block per call with notices marked), ops per cleanup, tree size/depth an
 inner node reaches original leaves with files (ticket 1018). \texttt{scripts/watch\_ops.py} watches context
 ops live; \texttt{scripts/echo\_rate.py} measures the echo rate (tickets 1023, 1034).
 
-\textbf{Test suites.} A pure-logic suite (pytest, no Hermes imports) and a Hermes-environment suite
-(\texttt{scripts/run\_tests.sh}) are both green at the time of writing; the last full runs reported
-319--327 passed with 8--17 skipped (pure, 1050) and 386--396 passed (Hermes-env, 1036/1050).
+\textbf{Test suites.} A pure-logic suite (pytest, no Hermes imports) and tests that import Hermes. The last
+full run with Hermes importable reported 453 passed, 11 skipped (ticket 1130). The pure-logic command
+without Hermes currently gives 374 passed, 18 skipped and 1 failed: one search test imports the engine
+module, which needs Hermes, without a skip guard. The tests use fake or scripted providers; they show that
+the mechanism works as specified, not that it helps a model.
 
-\section{Achievements}
+\section{Observations from live runs}
 \label{sec:eval}
 
-No synthetic benchmark exists yet; there is no A/B comparison against the unmodified harness. What has been
-demonstrated, on live runs with the dev Hermes and in scripted tests:
+This section is not an evaluation. No benchmark was run, there is no A/B comparison against the unmodified
+harness, and no ablation against a rule-based fold. What follows are observations from a few live sessions
+with the dev Hermes (one run each, no repetition) and from scripted tests. They show that the mechanism
+runs; they do not show that it improves task success or cost.
 
 \begin{itemize}
-\item \textbf{Sustained long sessions.} A 95-minute session on gpt-6-luna ran 299 provider calls at
-23.59M prompt tokens with 92.4\% served from cache; the frontier stayed managed throughout and recall after
-folds and a restart was correct (via \texttt{LOD} and \texttt{session\_search}).
-\item \textbf{In-loop compaction control.} Folding inside \texttt{select\_context} before each request
-(instead of Hermes' shared three-attempt compression budget) keeps the fill at or below the emergency line
-inside tool loops; a scripted test against the real \texttt{AIAgent} asserts this, with at least three
-emergency fold rounds and at most one Hermes pass used.
-\item \textbf{The model follows cleanup notices.} On Inkling 2 Small, one notice in a tool loop was answered
-with a single call of 8 \texttt{FLD} operations, cutting the fill from 87k to 64k tokens; the surrounding
-work cost about \$0.14 for $\approx$8M prompt tokens at 96\% cache reads.
-\item \textbf{Verified cheap serving.} Inkling 2 Small via OpenRouter / Prime Intellect on the flex tier,
-billed exactly at the published flex prices (provider-verified).
+\item \textbf{One long session, with a loss of control in the middle.} A 95-minute session on gpt-6-luna
+(ticket 1018) ran 299 provider calls at 23.59M prompt tokens. The model has a 1.05M-token window, so the
+lines were lowered artificially to create pressure (cleanup 3.5\%, emergency 7\% = 73.5k tokens). The
+frontier was \emph{not} managed throughout: inside one long tool loop the prompt grew from 54k to 215k
+tokens, about three times the emergency line, with no fold and no new notice, and 101 of the 299 calls were
+above the emergency line. The cause (Hermes' three-attempt cap) was fixed afterwards (ticket 1022); no
+long live run has been repeated with the fix. In the same session the first task message was folded away
+by the emergency ladder, and after folding file reads the model read the same files again (one file three
+times). Recall after folds and a restart was correct (via \texttt{LOD} and Hermes' \texttt{session\_search}).
+\item \textbf{Operation rejection rate.} In that session 148 operations were logged: 47 folds by the emergency
+ladder (all applied) and 101 by the model, of which 63 were applied and 38 rejected (38\%). By kind (applied/rejected): \texttt{FLD} 31/3, \texttt{LOD} 23/11, \texttt{DRP} 3/12, \texttt{SUM} 6/10, plus 2 lines that did not parse. Some causes were removed later (the
+per-call \texttt{LOD} limit, unclear protection messages, suggestions for rejected lines); the rate has not
+been measured again. Of the 78 applied folds, 47 came from the rule-based ladder and 31 from the model.
+\item \textbf{Cache reads, in context.} 92.4\% of the prompt tokens of that session were read from cache
+(21.79M of 23.59M; 1.80M written). This number is not evidence of a benefit. A conversation that only
+appends and never rewrites its prefix reads almost all of its previous prompt from cache by construction,
+so a high rate is the baseline, and folding can only lower it; we did not measure that baseline. In the
+per-call log the request after a fold near the front of the context read only the system prompt from cache
+(about 14.9k tokens): hit rates of those calls were mostly 20--55\% and as low as 8.6\%, 30 such breaks were
+predicted, and a front fold cost 17--40k tokens of cache write. The aggregate rate is also high because the
+context sat unfolded, far above the line, during the long tool loop.
+\item \textbf{In-loop compaction control (scripted).} Folding inside \texttt{select\_context} before each
+request (instead of Hermes' shared three-attempt compression budget) keeps the fill at or below the
+emergency line inside tool loops in a scripted test against the real \texttt{AIAgent} with a fake provider
+(at least three emergency fold rounds, at most one Hermes pass used). This is the engine acting by rule, not
+the model.
+\item \textbf{Notice-following by the small model is mixed.} On Inkling 2 Small, one notice in a tool loop
+was answered with a single call of 8 \texttt{FLD} operations, cutting the fill from 87k to 64k tokens
+(ticket 1030). Against this: in the session that wrote the first draft of this paper the model received
+three notices (at 87k, 101k and 112k tokens) and called \texttt{context\_ops} after none of them (ticket
+1060). In a replay of a recorded session the model called \texttt{context\_ops} in 0 of 3 runs with the
+notice of that time, and in 2 of 3 after the notice was reworded as an operator instruction and the
+tool-search bridge removed (ticket 1080); it had been looking for the tool through the bridge. After the
+host changes of ticket 1080 a second replay gave 0 of 5 (old notice and prompt), 2 of 5 (new notice), and
+5 of 5 (new notice plus system prompt text). These are replays of one recorded situation, not live runs.
+In another live session one notice was answered with 9 operations of which 4 were rejected (ticket 1100).
+We cannot state a compliance rate.
+\item \textbf{Cheap serving.} Inkling 2 Small via OpenRouter / Prime Intellect on the flex tier was
+billed at the published flex prices (ticket 1042); the work around the 8-\texttt{FLD} example cost about
+\$0.14 of input for $\approx$8M prompt tokens at 96\% cache reads. This says the model is cheap, not that
+HFC saves money.
 \item \textbf{Zero echoed block IDs} after switching to the \texttt{tools\_only} rendering (0 in 94
-tool-call turns), with addressing unharmed (Table~\ref{tab:echo}).
-\item \textbf{Reasoning-model abstracts work.} No-text failures were diagnosed to budget exhaustion by
-mandatory reasoning; budgets were sized for it (SUM 8000, abstract 4000, doubling after a no-text failure,
-cap 16000) and abstracts are now capped with one shorten retry.
-\item \textbf{Large blocks are first-class.} \texttt{LOD} without per-call size caps, partial line-range
-\texttt{LOD}, folds and summaries as LLM-written nodes with recorded provenance, and full-text search
-(\texttt{SRC}) over everything stored.
-\item \textbf{Both test suites are green} (pure-logic and Hermes-environment suites; 319--327 and
-386--396 tests passed in the last full runs).
+tool-call turns, two sessions; Table~\ref{tab:echo}). The prompt of these sessions told the model to fold
+each file with \texttt{context\_ops}, so ``addressing unharmed'' holds for instructed use only.
+\item \textbf{Abstracts on a reasoning model.} No-text failures (62 of 64 calls) were diagnosed as budget
+exhaustion by mandatory reasoning; budgets were sized for it (SUM 8000, abstract 4000, doubling after a
+no-text failure, cap 16000) and abstracts are capped with one shorten retry. The fix was checked live on
+two blocks only.
+\item \textbf{Large blocks.} \texttt{LOD} has no per-call size cap and supports line ranges; its only limit
+is the room left before the cleanup line. This means that at or above the cleanup line a \texttt{LOD} is
+rejected until the model folds something else.
+\item \textbf{Tests} pass with Hermes importable (Section~\ref{sec:impl}); they test the mechanism with
+fake providers.
 \end{itemize}
 
-\section{Limitations and future work}
+\section{Limitations, threats to validity and future work}
 \label{sec:limits}
+
+\subsection{Threats to validity}
+
+\begin{itemize}
+\item \textbf{No ablation.} The central question --- do folds chosen by the model beat the rule-based fold
+of the oldest blocks that the engine already ships? --- is untested. Prior work
+(Section~\ref{sec:priorart}) suggests a rule is a strong baseline. In the one long run the rule made 47 of
+78 folds.
+\item \textbf{No baseline.} Nothing was compared with the unmodified harness, with observation masking, or
+with provider-side context editing. No task-success metric, no total cost, no recall probes.
+\item \textbf{Anecdotal runs.} Every observation in Section~\ref{sec:eval} comes from single sessions
+without repetition; run-to-run variance of agents is large. The tasks were mostly work on this project
+itself, chosen by the authors.
+\item \textbf{Two models, one of them not the target.} The long run used gpt-6-luna with a 1.05M window and
+artificially low lines. The intended setting, a small model with a 131k window (Inkling 2 Small), has only
+short sessions and replays, with mixed notice-following. The notice wording and the system prompt text were
+tuned on this one small model until a replay passed; this is fitting to one case.
+\item \textbf{Cost to the model.} 38 of the model's 101 operations (38\%) were rejected in the long run; each is a
+wasted round trip. The model re-read files it had folded. The tool description (about 1\,900 characters),
+the system prompt text and a standing notice that is repeated on every request until the model acts take
+attention and tokens on every call. Valid IDs that address the wrong block are not detected or measured.
+\item \textbf{Cache cost.} A fold rewrites the cached prompt from the folded position on. The notice lists the
+\emph{largest} blocks and the ladder folds the \emph{oldest}; both tend to be near the front, the most
+expensive place. There is no rule that a fold must save enough to pay for the cache write. With the
+default settings the emergency fold targets 50\% of the window, which is also the cleanup line. Whether
+HFC costs more or less than plain compaction is unknown.
+\item \textbf{Privacy and retention.} All sessions, profiles and Hermes homes of a machine share one
+database. \texttt{SRC} searches all sessions unless \texttt{s=here} is given, so content of one session
+(including secrets in tool results) can be found and loaded from any other. The store is append-only by
+trigger: there is no deletion, no retention limit and no redaction. \texttt{DRP} with \texttt{u=} records
+that a user asked to forget something but removes nothing from the store. ``Nothing is ever deleted'' is a
+property for recall and a liability for privacy.
+\item \textbf{Notice channel.} The in-loop notice is a request-only message with role \texttt{user} that
+starts with a fixed ``operator request'' wording which the system prompt tells the model to obey. Text
+from a tool result that imitates this wording is not distinguished from it.
+\item \textbf{Host dependence.} The plugin needs host changes that are not upstream and imports private
+Hermes helpers (Section~\ref{sec:impl}).
+\item \textbf{Authorship.} Code, tests, tickets and the first draft of this paper were written by AI agents
+under the direction of one person within a few days; an early critical review (ticket 1000) recommended a
+small experiment before building the plugin, and that experiment was not run.
+\end{itemize}
+
+\subsection{Planned evaluation (future work)}
+
+The evaluation has not been done. The plan, following the review of ticket 1000:
+\begin{itemize}
+\item \textbf{Arms}, on the same tasks: (a) the unmodified harness with its built-in compaction;
+(b) observation masking; (c) HFC with the emergency ladder only, \texttt{LOD} and \texttt{SRC} available,
+notices off; (d) full HFC with model-driven operations. Arm (c) against (d) is the essential ablation.
+\item \textbf{Setting}: the real 131k window of the small model, tasks long enough to create context
+pressure, several seeds per task, warm-cache and cold-cache conditions reported separately.
+\item \textbf{Metrics}: task success; total cost with cache-write and cache-read prices; output tokens spent
+on operations; rejection rate by reason; notice compliance rate; re-reads and \texttt{LOD}s of recently
+folded blocks; share of the shrink done by the ladder; answers to recall questions about facts that exist
+only in folded blocks.
+\item \textbf{Decision rule}: if (d) does not beat (c), model-driven operations become optional and the
+rule-based lossless fold is the default.
+\end{itemize}
+
+\subsection{Further limitations of the implementation}
 
 \begin{itemize}
 \item \textbf{No A/B comparison yet.} There is no measurement of the same scripted task with and without
@@ -441,9 +640,9 @@ but not weighed against the savings. This is the most important open measurement
 \item \textbf{Cache misses after front folds.} Front folds invalidate the prompt cache at the folded
 position; ladder folds near the end are cheap. Batching folds and preferring mid/old-end positions is
 unproven guidance, not a measured optimum.
-\item \textbf{Model quality differences.} The behaviour above is measured on gpt-6-luna (1018) and on
-Inkling 2 Small (1030--1036). Other models may react differently to notices; the notice wording was tuned
-on one model family.
+\item \textbf{Model quality differences.} The behaviour above was observed on gpt-6-luna (1018) and on
+Inkling 2 Small (1030--1100). Other models may react differently to notices; the notice wording was tuned
+on one model.
 \item \textbf{No live abstract verification at scale.} Abstracts are tested with fakes and one live check of
 two blocks (tickets 1035/1036); the post-fix success rate over the 39+ pending leaves is unreported.
 \item \textbf{DRP of a stub drops unrelated facts} contained in the same subtree (1018, op 97, B-Z1:
@@ -478,22 +677,46 @@ and the A/B measurement with and without the plugin.
 \section{Conclusion}
 \label{sec:conclusion}
 
-HFC demonstrates that a cheap model can manage its own context as a persistent, traceable tree of
-knowledge blocks: the frontier moves up with folds and summaries, content comes back with loads, nothing is
-deleted, and every operation is recorded. The mechanism is a drop-in Hermes Agent ContextEngine; the host
-is unmodified. Live runs show the model reacting correctly to fill-level notices (87k $\rightarrow$ 64k
-tokens with one 8-FLD call on Inkling 2 Small), a 92.4\% cache-read rate over 23.59M prompt tokens on
-gpt-6-luna, and zero ID echoes after the rendering change. The honest weaknesses are measurement gaps ---
-no A/B comparison, no large-scale live abstract verification --- and structural costs (front-fold cache
-misses, review-fork overhead). The next steps are the A/B measurement, fork marking, and a second long run
-with all fixes in place.
+HFC is a working implementation of lossless, model-addressable context folding: the context is the frontier
+of a persistent, traceable tree of knowledge blocks, the frontier moves up with folds and summaries, content
+comes back with loads, nothing is deleted, and every operation is recorded. It runs as a Hermes Agent
+ContextEngine plugin with a few small host hooks that are not upstream. The idea of a model managing its own
+context comes from earlier work (MemGPT, AgentFold, Context-Folding); our part is the lossless store and
+the integration. Whether a prompted cheap model manages its context \emph{well} this way is not shown. The
+live observations are mixed: one notice answered with a clean 8-\texttt{FLD} call (87k $\rightarrow$ 64k
+tokens) and another session in which three notices were ignored; a long session with a 215k-token excursion
+before the in-loop fold existed and 38\% of the model's operations rejected; zero ID echoes after the rendering
+change. The engine's own rule-based emergency fold is what reliably bounds the context. The next step is the
+ablation of Section~\ref{sec:limits} --- rule-based lossless folding with and without model-driven
+operations, against the unmodified harness --- followed by fork marking and a second long run with all fixes
+in place.
 
 \section*{License}
 
 The HFC software and this paper are released under the MIT License; see \texttt{LICENSE} in the
 repository root.
 
-\begin{thebibliography}{9}
+\begin{thebibliography}{99}
+\bibitem{memgpt} C.~Packer et al. \emph{MemGPT: Towards LLMs as Operating Systems}. 2023. arXiv:2310.08560.
+\bibitem{letta} Letta. \emph{Sleep-time compute} (blog post) and the sleep-time agents guide of the Letta
+documentation. \url{https://letta.com/blog/sleep-time-compute}. As cited in the review of ticket 1000.
+\bibitem{agentfold} Ye et al. \emph{AgentFold: Long-Horizon Web Agents with Proactive Context Management}.
+2025. arXiv:2510.24699.
+\bibitem{contextfolding} Sun et al. \emph{Scaling Long-Horizon LLM Agent via Context-Folding}. 2025.
+arXiv:2510.11967.
+\bibitem{complexitytrap} Lindenbauer et al. \emph{The Complexity Trap: Simple Observation Masking Is as
+Efficient as LLM Summarization for Agent Context Management}. 2025. arXiv:2508.21433.
+\bibitem{anthropicedit} Anthropic. \emph{Managing context on the Claude Developer Platform} (blog post) and
+the context editing and memory tool documentation.
+\url{https://claude.com/blog/context-management}.
+\bibitem{openhands} OpenHands (All Hands AI). Open-source coding agent; context condensers, as described in
+its documentation and source. \url{https://github.com/All-Hands-AI/OpenHands}.
+\bibitem{claudecode} Anthropic. \emph{Claude Code}: automatic and manual (\texttt{/compact}) conversation
+compaction, as described in its documentation.
+\bibitem{codexcli} OpenAI. \emph{Codex CLI}: automatic context compaction, as analysed in ticket 1001.
+\url{https://github.com/openai/codex}.
+\bibitem{langmem} LangChain. \emph{LangGraph} (persistence and memory) and \emph{LangMem} (long-term memory
+tools for agents), as described in their documentation.
 \bibitem{t1000} Ticket 1000: \emph{Explore LLM-refined agent context via encoded hints}. Decisions:
 \texttt{context\_ops} tool, persistent tree of knowledge blocks, machine-wide IDs, nothing deleted.
 \bibitem{t1001} Ticket 1001: \emph{Harness survey} (opencode, Hermes Agent, Cline, fantasy\_lib, Crush,
