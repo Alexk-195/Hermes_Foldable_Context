@@ -28,9 +28,9 @@ rejected (a missing comma would otherwise be swallowed silently).
 Long names ``FOLD LOAD DROP SEARCH PROTECT`` are case-insensitive aliases of the codes (codes are case-insensitive
 too); the parsed op always carries the canonical code. See ``parse_ops`` for every syntax decision.
 
-Defaults of :class:`OpsLimits`: 50 ops per call, 200 items (IDs or ranges) per field; a stub or focus should stay
-within ``target_text`` (500 characters, the length the model is asked for) and is only rejected above ``max_text``
-(1500 characters). The gap avoids rejecting a slightly long text and making the model write it again. A violated
+Defaults of :class:`OpsLimits`: 50 ops per call, 200 items (IDs or ranges) per field; a stub should have at most
+``target_text`` (500 characters, the maximum the model is told; shorter is preferred) and is only rejected above
+``max_text`` (1500 characters). The gap avoids rejecting a slightly long text and making the model write it again. A violated
 limit rejects only that line.
 """
 import re

@@ -60,7 +60,7 @@ def tool_description(style="prefix"):
         "PRT <ids> [<text>]  protect blocks permanently (alias PROTECT, no undo): they can never be folded or dropped; use sparingly\n"
         "SRC [s=here] [since=7d] [until=YYYY-MM-DD] <words>  search blocks incl. folded/dropped; time: <when>=YYYY-MM-DD, today, yesterday or <n>h/d/w; a fold carries the fold time; load LOD\n"
         "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
-        "Keep a stub or focus within about 500 characters (hard limit 1500). "
+        "A FLD stub has at most 500 characters; shorter stubs are preferred. "
         "A tool call and its result are always handled together. Protection: system prompt; current/previous N real users "
         "(fold in later turns); last K tool pairs (after more calls/next turn); active context_ops call. "
         "Ops run at once; the result lists applied and rejected ops with reasons and the fill level. "
