@@ -335,24 +335,21 @@ def test_drop_fold_and_loaded_block(store):
     assert store.frontier("S") == [ids[2]]
 
 
-def test_drop_original_is_free_or_forgets_with_real_user_block(store):
-    u1, u2, a1, a2 = store.register_leaves("S", [Leaf("user", "forget the password hunter2", "u1"), Leaf("user", "[injected skill]", "u2"),
-                                                 Leaf("assistant", "the password is hunter2", "a1"), Leaf("assistant", "ok", "a2")])
-    real = {u1}
+def test_drop_original_is_free_and_u_is_gone(store):
+    u1, a1, a2 = store.register_leaves("S", [Leaf("user", "forget the password hunter2", "u1"),
+                                             Leaf("assistant", "the password is hunter2", "a1"), Leaf("assistant", "ok", "a2")])
     ok(store, "DRP %s" % E(a1))
     assert store.info(a1)["state"] == "dropped" and store.authorised_by(a1) is None
     lod, = ok(store, "LOD %s" % E(a1))
     assert "the password is hunter2" in lod.content
-    rej(store, "DRP %s u=%s" % (E(a2), E(u2)), "not a real user message", is_real_user=real)  # injected user row
-    rej(store, "DRP %s u=%s" % (E(a2), E(a2)), "itself", is_real_user=real)
-    rej(store, "DRP %s u=%s" % (E(a2), E(u1 + 50)), "unknown ID", is_real_user=real)
-    rej(store, "DRP %s u=%s" % (E(a2), E(u1)), "not a real user message")  # no check available
-    rej(store, "DRP %s u=%s" % (E(a2), E(u1)), "protected", is_real_user=real, protected={a2})
-    r, = ok(store, "DRP %s u=%s" % (E(a2), E(u1)), is_real_user=lambda b: b == u1)
-    assert store.info(a2)["state"] == "dropped" and store.authorised_by(a2) == u1
+    rej(store, "DRP %s u=%s" % (E(a2), E(u1)), "DRP no longer takes u=; write DRP <ids> <text>")
+    assert store.info(a2)["state"] == "visible"
+    rej(store, "DRP %s still needed" % E(a2), "protected", protected={a2})
+    ok(store, "DRP %s done with it" % E(a2))
+    assert store.info(a2)["state"] == "dropped" and store.authorised_by(a2) is None  # no authorised_by edge any more
     assert store.block_path(a2).read_text() == "ok"  # file stays
-    assert "ok" in ok(store, "LOD %s" % E(a2))[0].content  # u= is only a record: still loadable (ticket 1110)
-    rej(store, "DRP %s" % E(a2), "not in the current context (dropped on request of %s)" % E(u1))
+    assert "ok" in ok(store, "LOD %s" % E(a2))[0].content
+    rej(store, "DRP %s" % E(a2), "not in the current context (dropped)")
 
 
 def test_unused_reservations_are_marked(store):

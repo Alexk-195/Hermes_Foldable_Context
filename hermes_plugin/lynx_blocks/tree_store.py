@@ -144,6 +144,14 @@ CREATE TABLE IF NOT EXISTS notices (
     step INTEGER
 );
 CREATE INDEX IF NOT EXISTS notices_session ON notices (session, id);
+CREATE TABLE IF NOT EXISTS protections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session TEXT NOT NULL,
+    block_id INTEGER NOT NULL,
+    op_id INTEGER,
+    created_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS protections_session_block ON protections (session, block_id);
 """
 # columns added to ``usage`` after the first release (ticket 1017); ``_init_schema`` adds them to an older database
 # ``notice_chars`` (ticket 1070): characters of the request-only cleanup notice that request carried (not in the frontier)
@@ -164,7 +172,7 @@ FTS_CREATE = ("CREATE VIRTUAL TABLE IF NOT EXISTS %s USING fts5(text, content=''
               % (FTS_TABLE, FTS_TOKENIZER))
 FTS_KINDS = ("leaf", "fold", "summary", "abstract")  # kinds whose text is indexed (not ``loaded`` copies)
 INDEX_BATCH_CHARS = 400000  # text indexed per write transaction of the backfill (keeps the write lock short)
-TABLES = ("blocks", "block_files", "block_state", "edges", "frontier", "ops", "usage", "commits", "notices")
+TABLES = ("blocks", "block_files", "block_state", "edges", "frontier", "ops", "usage", "commits", "notices", "protections")
 TRIGGERS = "".join(
     "CREATE TRIGGER IF NOT EXISTS %s_no_%s BEFORE %s ON %s BEGIN SELECT RAISE(ABORT, 'lynx_blocks: append-only'); END;\n"
     % (t, w.lower(), w, t) for t in TABLES for w in ("UPDATE", "DELETE"))
@@ -282,6 +290,11 @@ class _Tx:
         first, last, total = lines or (None, None, None)
         self.conn.execute("INSERT INTO edges (from_block, to_block, kind, position, op_id, line_from, line_to, line_total) "
                           "VALUES (?,?,?,?,?,?,?,?)", (from_block, to_block, kind, position, op_id, first, last, total))
+
+    def add_protection(self, session, bid, op_id):
+        """Permanent protection of ``bid`` in ``session`` (ticket 1180); append-only, one record per block and session."""
+        self.conn.execute("INSERT OR IGNORE INTO protections (session, block_id, op_id, created_at) VALUES (?,?,?,?)",
+                          (session, bid, op_id, time.time()))
 
     def set_frontier(self, session, op_id, ids):
         """Write the full frontier snapshot that is valid from ``op_id`` on."""
@@ -565,6 +578,10 @@ class Store:
         return self.register_leaves(session, [Leaf(role, content, message_uid, pair_uid)], turn)[0]
 
     # ------------------------------------------------------------------ frontier
+
+    def protected_ids(self, session):
+        """Block numbers permanently protected by ``PRT`` in ``session`` (ticket 1180)."""
+        return {r[0] for r in self.conn.execute("SELECT block_id FROM protections WHERE session = ?", (session,))}
 
     def _frontier_ids(self, session, op_id=None):
         limit = "AND op_id <= %d" % op_id if op_id is not None else ""

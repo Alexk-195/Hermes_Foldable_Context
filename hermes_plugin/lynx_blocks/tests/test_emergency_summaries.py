@@ -342,10 +342,9 @@ def test_drp_of_a_stub_leaves_no_trace_in_result_or_context(store):
     _no_trace(store, res, fld, WORDS)
 
 
-def test_drp_with_u_leaves_no_trace_in_result_or_context(store):
+def test_drp_with_text_leaves_no_trace_in_result_or_context(store):
     ids, fld = _docs_session(store)
-    [res] = apply_ops(store, S, parse_ops("DRP %s u=%s" % (block_id.encode(fld.new_block), block_id.encode(ids[5]))),
-                      is_real_user={ids[5]})
+    [res] = apply_ops(store, S, parse_ops("DRP %s because it is done" % block_id.encode(fld.new_block)))
     _no_trace(store, res, fld, WORDS)
 
 

@@ -280,8 +280,7 @@ Op & Arguments & Effect \\
 \texttt{LOD} & \texttt{ids [r=ids]} & Load content back. Whole blocks, ranges \texttt{B-a..B-d}, and line
 ranges \texttt{B-x:<from>-<to>} / \texttt{B-x:<from>-}. A range already in the context is not loaded twice;
 \texttt{replace=} (alias \texttt{r=}) drops the old copy in the same op. \\
-\texttt{DRP} & \texttt{ids [u=id]} & Remove blocks from the context, e.g. the candidates of a search once its result is written down. \texttt{u=} marks a block the user asked
-to forget; it only records the request. Every drop leaves no trace in the context (the result names the IDs only); a dropped block stays loadable by its ID and findable with \texttt{SRC}. Tool call and result must be handled together. \\
+\texttt{DRP} & \texttt{ids [text]} & Remove blocks from the context, e.g. the candidates of a search once its result is written down. The optional text is a reason, kept as metadata only. Every drop leaves no trace in the context (the result names the IDs only); a dropped block stays loadable by its ID and findable with \texttt{SRC}. Tool call and result must be handled together. \\
 \texttt{SRC} & \texttt{[s=here] words} & Full-text search over the stored blocks (read only). \\
 \bottomrule
 \end{tabular}
@@ -307,7 +306,7 @@ quoted and joined with AND, with an OR retry that the result announces; an exact
 the \texttt{bm25} order. The result lists at most ten hits, each with block ID, kind and state, size, session,
 a stub (the abstract, the fold stub text, or the headline), a match snippet, and whether the hit is
 already in the context or can be loaded with \texttt{LOD}, which also works across sessions. A block dropped on
-user request with \texttt{u=} is still found and loadable, but marked. \texttt{SRC} does not change the
+user request under the earlier \texttt{u=} form (removed in ticket 1220) is still found and loadable, but marked. \texttt{SRC} does not change the
 frontier; it is logged in the \texttt{ops} table. Ticket 1120 adds optional creation-time bounds
 (\texttt{SRC since=<when> until=<when>}, with ISO dates, \texttt{today}, \texttt{yesterday} or \texttt{<n>h/d/w}),
 an empty-query listing mode of the newest blocks in a range, and a \texttt{now:} line in every result so the model
@@ -321,7 +320,7 @@ FLD ... rejected: ... protected as one of the last 3 tool pairs of the
          the running turn; fold them after more tool calls or in a later turn
 LOD B-Z1,B-3E1 rejected: too large to load: 85433 characters ...
 SUM ... rejected: line 1: focus has 896 characters, limit 500; shorten it
-DRP B-5D1 u=B-5NG rejected: tool call and result must be handled together,
+DRP B-5D1 rejected: tool call and result must be handled together,
          B-4YZ missing in DRP
 \end{lstlisting}
 
@@ -597,8 +596,8 @@ HFC costs more or less than plain compaction is unknown.
 \item \textbf{Privacy and retention.} All sessions, profiles and Hermes homes of a machine share one
 database. \texttt{SRC} searches all sessions unless \texttt{s=here} is given, so content of one session
 (including secrets in tool results) can be found and loaded from any other. The store is append-only by
-trigger: there is no deletion, no retention limit and no redaction. \texttt{DRP} with \texttt{u=} records
-that a user asked to forget something but removes nothing from the store. ``Nothing is ever deleted'' is a
+trigger: there is no deletion, no retention limit and no redaction. \texttt{DRP} removes
+nothing from the store. ``Nothing is ever deleted'' is a
 property for recall and a liability for privacy.
 \item \textbf{Notice channel.} The in-loop notice is a request-only message with role \texttt{user} that
 starts with a fixed ``operator request'' wording which the system prompt tells the model to obey. Text

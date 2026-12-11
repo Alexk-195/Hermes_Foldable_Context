@@ -34,6 +34,7 @@ DEFAULTS: dict[str, Any] = {
     "abstract": {"enabled": True, "min_chars": 5000, "model": "", "provider": "", "timeout": 60.0, "max_tokens": 4000,
                  "parallel": 2, "max_chars": 1500},
     "search": {"max_hits": 10, "summary_chars": 300},
+    "viewer": {"enabled": False, "port": 8765, "host": "127.0.0.1"},
     "ops": {"max_ops": 50, "max_ids": 200, "target_text": 500, "max_text": 1500},
 }
 _ENVIRONMENT = {
@@ -68,13 +69,16 @@ _ENVIRONMENT = {
     "abstract.max_chars": "LYNX_BLOCKS_ABSTRACT_MAX_CHARS",
     "search.max_hits": "LYNX_BLOCKS_SEARCH_MAX_HITS",
     "search.summary_chars": "LYNX_BLOCKS_SEARCH_SUMMARY_CHARS",
+    "viewer.enabled": "LYNX_BLOCKS_VIEWER_ENABLED",
+    "viewer.port": "LYNX_BLOCKS_VIEWER_PORT",
+    "viewer.host": "LYNX_BLOCKS_VIEWER_HOST",
 }
 _CHOICES = {"id_style": ("prefix", "suffix", "tools_only")}  # keep in step with message_blocks.ID_STYLES
 _FRACTIONS = {"cleanup_fraction", "emergency_fraction", "emergency_target", "notice_step"}
 _NONNEGATIVE = {"protect_users", "protect_pairs", "emergency.time_budget", "emergency.loop_budget"}
 _POSITIVE = {"chars_per_token", "sum.timeout", "sum.max_tokens", "emergency.chunk_tokens", "emergency.parallel", "abstract.min_chars", "abstract.timeout",
              "abstract.max_tokens", "abstract.parallel", "abstract.max_chars", "ops.max_ops", "ops.max_ids",
-             "ops.target_text", "ops.max_text", "search.max_hits", "search.summary_chars"}
+             "ops.target_text", "ops.max_text", "search.max_hits", "search.summary_chars", "viewer.port"}
 
 
 def _load_yaml():
@@ -118,9 +122,11 @@ def _valid_value(value, fallback, key, source):
         valid = value >= 0
     if valid and key in _POSITIVE:
         valid = value > 0
+    if valid and key == "viewer.port":
+        valid = value <= 65535
     if valid and key in _CHOICES:
         valid = value in _CHOICES[key]
-    if key == "db":
+    if key in ("db", "viewer.host"):
         valid = valid and bool(value.strip())
     if not valid:
         log.warning("Ignoring invalid %s value for %s; keeping %r", source, key, fallback)

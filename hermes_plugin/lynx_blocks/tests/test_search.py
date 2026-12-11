@@ -197,19 +197,6 @@ def test_max_hits(store):
     assert len(hit_ids(res)) == 4 and "showing 4 of 15" in res.content
 
 
-# ------------------------------------------------------------------ dropped on user request
-
-def test_user_dropped_block_is_found_marked_and_loadable(store):
-    ids = reg(store, "S", ["task", "secret password hunter2 in a leaf", "other note"])
-    user = ids[0]
-    apply_ops(store, "S", parse_ops("DRP %s u=%s" % (E(ids[1]), E(user))), is_real_user={user})
-    out = src(store, "hunter2")
-    assert hit_ids(out) == [E(ids[1])] and "hunter2" in out.content
-    assert "(dropped on user request; LOD %s to load)" % E(ids[1]) in out.content
-    lod = apply_ops(store, "S", parse_ops("LOD %s" % E(ids[1])), loaded_to_frontier=False)[0]
-    assert lod.status == "applied" and "hunter2" in lod.content  # u= is only a record, LOD works
-
-
 # ------------------------------------------------------------------ LOD of hits, log, frontier
 
 def test_lod_of_a_hit_round_trip_and_cross_session(store):

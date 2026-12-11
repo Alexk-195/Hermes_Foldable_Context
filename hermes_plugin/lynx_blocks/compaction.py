@@ -307,7 +307,7 @@ def compress_rows(store, session, messages, *, config, is_real_user, known=None,
     new_nodes = 0
     if ladder:
         summaries = summaries or emergency.Summaries()
-        protected = _protected(messages, by_uid, is_real_user, config, summaries)
+        protected = _protected(messages, by_uid, is_real_user, config, summaries, store, session)
         for _ in range(ROUNDS):
             out_tokens = stored_tokens(plan)
             own = own_tokens()
@@ -369,7 +369,7 @@ def fold_for_request(store, session, messages, *, config, is_real_user, known=No
         return 0
     state = _State(store, session, messages, by_uid, store.render(session))
     summaries = summaries or emergency.Summaries()
-    protected = _protected(messages, by_uid, is_real_user, config, summaries)
+    protected = _protected(messages, by_uid, is_real_user, config, summaries, store, session)
     made = 0
     for _ in range(ROUNDS):
         own = own_tokens()
@@ -391,7 +391,7 @@ def fold_for_request(store, session, messages, *, config, is_real_user, known=No
 TASK_REASON = "the first user message (the task) is kept by the emergency folds"
 
 
-def _protected(messages, by_uid, is_real_user, config, summaries):
+def _protected(messages, by_uid, is_real_user, config, summaries, store=None, session=None):
     """Protection of the emergency folds: the ``context_ops`` rules plus, with ``keep_task`` (default), the first real user
     message of the list (the task; ticket 1024, finding 6 of 1018). Its block becomes ``summaries.task``, the background of
     every summary call. Only the emergency ladder keeps it: the model can still fold or drop it itself."""
@@ -404,6 +404,12 @@ def _protected(messages, by_uid, is_real_user, config, summaries):
                 protected.setdefault(by_uid[uid], TASK_REASON)
                 summaries.task = by_uid[uid]
                 break
+    if store is not None and session is not None:  # ticket 1180: permanent PRT protection
+        permanent = store.protected_ids(session)
+        if permanent:
+            protected = dict(protected) if isinstance(protected, dict) else {b: "protected" for b in protected}
+            for b in permanent:
+                protected.setdefault(b, "permanently protected (PRT)")
     return protected
 
 
@@ -501,7 +507,8 @@ def foldable(store, session, messages, *, config, is_real_user, known=None, rend
     """True when an emergency ladder could fold at least one unit (``has_content_to_compress``)."""
     by_uid = register_messages(store, session, messages, None, known)
     state = _State(store, session, messages, by_uid, (rendered or store.render)(session))
-    protected = _protected(messages, by_uid, is_real_user, config, emergency.Summaries())
+    protected = _protected(messages, by_uid, is_real_user, config, emergency.Summaries(), store, session)
     if _units(store, state, protected):
         return True
-    return sum(1 for n in state.nodes if n.kind != "leaf") > 1
+    fold_nodes = [n for n in state.nodes if n.kind != "leaf" and n.block_id not in protected]
+    return len(fold_nodes) > 1

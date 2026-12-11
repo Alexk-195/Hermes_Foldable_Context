@@ -9,9 +9,15 @@ Grammar, one op per line (``<ids>`` = block IDs, lists and ranges as in :func:`b
 an :class:`block_id.IdRange`, resolved against the context by ticket 1014)::
 
     FLD <ids> <stub>                  fold; stub is required free text
-    LOD <ids> [r=<ids>]               load; <ids> may also hold line ranges B-x:<from>-<to> / B-x:<from>-;
+    LOD <ids> [r=<ids>] [<text>]      load; <ids> may also hold line ranges B-x:<from>-<to> / B-x:<from>-;
                                       optional r= (alias replace=) drops the old copies in the same op (ticket 1020)
-    DRP <ids> [u=<id>]                drop any unprotected block; optional u identifies the real user who requested it
+    DRP <ids> [<text>]                drop any unprotected block; optional text is the reason (ticket 1190; the older form
+                                      reason=<text> still works); u= was removed (ticket 1220) and is rejected
+    PRT <ids> [<text>]                permanently protect blocks (ticket 1180); alias PROTECT
+
+Every op line has one shape: ``CODE <ids> [fields] [<text>]``. The text is the rest of the line: the stub of FLD (required),
+the reason of DRP, a note of LOD and PRT (kept in ``ops.raw`` only). Only FLD needs it. A block ID in the text position is
+rejected (a missing comma would otherwise be swallowed silently).
     SRC [s=here|all] [since=<when>] [until=<when>] [<query>]
                                       full-text search over the stored blocks (ticket 1110); s=here = this session only;
                                       since/until bound the block creation time (ticket 1120). <when> is an absolute date
@@ -19,7 +25,7 @@ an :class:`block_id.IdRange`, resolved against the context by ticket 1014)::
                                       first, in any order, each at most once; a word without '=' is the query; an empty
                                       query with at least one time bound lists the newest blocks in the range
 
-Long names ``FOLD LOAD DROP SEARCH`` are case-insensitive aliases of the codes (codes are case-insensitive
+Long names ``FOLD LOAD DROP SEARCH PROTECT`` are case-insensitive aliases of the codes (codes are case-insensitive
 too); the parsed op always carries the canonical code. See ``parse_ops`` for every syntax decision.
 
 Defaults of :class:`OpsLimits`: 50 ops per call, 200 items (IDs or ranges) per field; a stub or focus should stay
@@ -40,19 +46,23 @@ except ImportError:  # loaded as a top-level module (tests, loading by file path
     import block_id
     from settings import DEFAULTS
 
-CODES = ("FLD", "LOD", "DRP", "SRC")
-ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SEARCH": "SRC"}
+CODES = ("FLD", "LOD", "DRP", "SRC", "PRT")
+ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SEARCH": "SRC", "PROTECT": "PRT"}
 SRC_MAX_QUERY = 200  # characters of a SRC query (ticket 1110); the since=/until= fields do not count (ticket 1120)
 SRC_MAX_LINES = 3  # SRC lines accepted per call
 _FIELD_NAMES = {"r": "r", "replace": "r", "u": "u", "user": "u"}
 _FIELD_RE = re.compile(r"([A-Za-z]+)\s*=\s*")
-_OWN_FIELDS = {"DRP": {"u"}, "LOD": {"r"}}  # fields (after the IDs) per op
+_OWN_FIELDS = {"LOD": {"r"}}  # fields (after the IDs) per op
 _USAGE = {
     "FLD": "FLD <ids> <stub>",
-    "LOD": "LOD <ids> [replace=<ids>]",
-    "DRP": "DRP <ids> [u=<id>]",
+    "LOD": "LOD <ids> [replace=<ids>] [<text>]",
+    "DRP": "DRP <ids> [<text>]",
+    "PRT": "PRT <ids> [<text>]",
     "SRC": "SRC [s=here|all] [since=<when>] [until=<when>] <query>",
 }
+_NO_U = "DRP no longer takes u=; write DRP <ids> <text>"  # ticket 1220: the one message for any u= field
+_U_RE = re.compile(r"(?:u|user)\s*=", re.I)
+_REASON_RE = re.compile(r"reason\s*=\s*(.*)\Z", re.I | re.S)  # DRP only (ticket 1190): the remainder of the line
 _SRC_FIELD = re.compile(r"([A-Za-z]+)\s*=\s*(\S*)\s*")  # SRC fields: s=, since=, until= (ticket 1120)
 _SRC_DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})$")
 _SRC_REL = re.compile(r"(\d+)([hdw])$")
@@ -85,24 +95,39 @@ class FoldOp:
 
 @dataclass
 class LoadOp:
-    """``LOD <ids> [r=<ids>]``: ``ids`` items (``int``, ``IdRange`` or ``LineRange``), ``r`` the blocks dropped by the op."""
+    """``LOD <ids> [r=<ids>] [<text>]``: ``ids`` items (``int``, ``IdRange`` or ``LineRange``), ``r`` the blocks dropped by
+    the op, ``note`` the optional free text (metadata only)."""
 
     line_no: int
     raw: str
     ids: List[int]
     r: List[int] = field(default_factory=list)
+    note: Optional[str] = None
     code: str = field(default="LOD", init=False)
 
 
 @dataclass
 class DropOp:
-    """``DRP <ids> [u=<id>]``: ``u`` is the authorising user block number or None."""
+    """``DRP <ids> [<text>]``: ``reason`` is the optional explanation (ticket 1190), metadata only. ``u`` is always
+    None for new drops (ticket 1220 removed ``u=``); the attribute stays so that old rows and code reading it keep working."""
 
     line_no: int
     raw: str
     ids: List[int]
     u: Optional[int] = None
+    reason: Optional[str] = None
     code: str = field(default="DRP", init=False)
+
+
+@dataclass
+class ProtectOp:
+    """``PRT <ids> [<text>]`` (ticket 1180): permanently protect the named frontier blocks; ``note`` is optional free text."""
+
+    line_no: int
+    raw: str
+    ids: List[int]
+    note: Optional[str] = None
+    code: str = field(default="PRT", init=False)
 
 
 @dataclass
@@ -135,7 +160,7 @@ class SrcOp:
     code: str = field(default="SRC", init=False)
 
 
-ParsedOp = Union[FoldOp, LoadOp, DropOp, SrcOp]
+ParsedOp = Union[FoldOp, LoadOp, DropOp, SrcOp, ProtectOp]
 Result = Union[ParsedOp, LineError]
 
 
@@ -268,7 +293,7 @@ def _parse_line(line_no, raw, line, limits, now):
     if op == "SUM":
         raise _Reject("SUM was removed; fold blocks with FLD: FLD <ids> <stub>")
     if op not in CODES:
-        raise _Reject("unknown op %s (use FLD, LOD, DRP, SRC)" % _clip(parts[0], 20))
+        raise _Reject("unknown op %s (use FLD, LOD, DRP, SRC, PRT)" % _clip(parts[0], 20))
     usage = _USAGE[op]
 
     if op == "SRC":
@@ -314,6 +339,8 @@ def _parse_line(line_no, raw, line, limits, now):
     fm = _FIELD_RE.match(expr)
     if fm:
         key = _FIELD_NAMES.get(fm.group(1).lower())
+        if op == "DRP" and key == "u":
+            raise _Reject(_NO_U)
         if key and key not in _OWN_FIELDS.get(op, set()):
             raise _Reject("%s does not take %s= (usage: %s)" % (op, key, usage))
         raise _Reject("%s needs block IDs first (usage: %s)" % (op, usage))
@@ -323,6 +350,8 @@ def _parse_line(line_no, raw, line, limits, now):
         if op in ("FLD", "DRP") and expr:
             exc.ctx = (op, expr, rest)
         raise
+    if op == "DRP" and _U_RE.match(rest):
+        raise _Reject(_NO_U)
     allowed = _OWN_FIELDS.get(op, set())
     fields, rest = _take_fields(rest, op, allowed, limits)
     if op == "FLD":
@@ -330,14 +359,42 @@ def _parse_line(line_no, raw, line, limits, now):
             raise _Reject("FLD needs a stub text after the IDs (usage: %s)" % usage)
         _check_text(rest, "stub", limits)
         return FoldOp(line_no, raw, ids=ids, text=rest)
+    reason = None
+    note = None
+    if op == "DRP":
+        rm = _REASON_RE.match(rest)
+        if rm:  # older form (ticket 1190): reason=<text> takes the remainder of the line
+            reason = rm.group(1).strip()
+            if not reason:
+                raise _Reject("reason= needs text (usage: %s)" % usage)
+            rest = ""
     if rest:
-        raise _Reject("unexpected text '%s' after the IDs (usage: %s)" % (_clip(rest, 30), usage))
+        _reject_ids_as_text(rest, op, usage, limits)
+        _check_text(rest, "reason" if op == "DRP" else "text", limits)
+        if op == "DRP":
+            reason = rest  # every op line is CODE <ids> [fields] [<text>]; for DRP the text is the reason
+        else:
+            note = rest
+    elif reason is not None:
+        _check_text(reason, "reason", limits)
+    if op == "PRT":
+        return ProtectOp(line_no, raw, ids=ids, note=note)
     if op == "LOD":
-        return LoadOp(line_no, raw, ids=ids, r=fields.get("r", []))
-    u = fields.get("u")
-    if u is not None and (len(u) != 1 or not isinstance(u[0], int)):
-        raise _Reject("u= takes exactly one block ID")
-    return DropOp(line_no, raw, ids=ids, u=u[0] if u else None)
+        return LoadOp(line_no, raw, ids=ids, r=fields.get("r", []), note=note)
+    return DropOp(line_no, raw, ids=ids, reason=reason)
+
+
+_ID_LIKE = re.compile(r"B-[0-9A-Z]{2,}(?:[,:]|\.\.|$)")
+
+
+def _reject_ids_as_text(rest, op, usage, limits):
+    """The text position holds a block ID: most likely IDs separated by blanks instead of commas. Reject instead of
+    swallowing the IDs as a note."""
+    first = rest.split(None, 1)[0].rstrip(",.;")
+    if not _ID_LIKE.match(first):  # anything shaped like an ID, valid or mistyped; ordinary words ("B-tree") pass
+        return
+    raise _Reject("unexpected block ID '%s' after the IDs: separate several IDs with ',' or use a range B-a..B-d "
+                  "(usage: %s)" % (_clip(first, 30), usage))
 
 
 def _check_text(text, what, limits):
@@ -367,7 +424,8 @@ def parse_ops(text, limits=DEFAULT_LIMITS, now=None):
     * ``LOD`` alone also takes line ranges ``B-x:<from>-<to>`` and ``B-x:<from>-`` (1-based, inclusive; kept as
       :class:`block_id.LineRange`, checked against the block's line count by 1020) and the optional ``r=``/``replace=``;
     * ``FLD`` needs at least one ID and a non-empty stub;
-      ``LOD`` and ``DRP`` allow no free text after the IDs; ``DRP`` accepts a list or range, ``u=`` is one ID;
+      ``LOD`` and ``DRP`` allow no free text after the IDs; ``DRP`` accepts a list or range, ``u=`` is one ID, and an
+      optional final ``reason=<text>`` (ticket 1190) takes the rest of the line (at most ``max_text`` characters, not empty);
     * a field that the op does not take, a duplicate field or an unknown one-letter field is an error; the
       fields come after the IDs (DRP, LOD) and are not recognised later in text;
     * text longer than ``limits.max_text`` and ID lists above ``limits.max_ids`` are rejected, not cut;

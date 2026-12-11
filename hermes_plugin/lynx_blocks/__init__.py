@@ -33,6 +33,15 @@ def _load_hooks_module():
     return hooks
 
 
+def _load_viewer_module():
+    """Import viewer.py next to this file (same approach as the hooks module)."""
+    if __package__:
+        from . import viewer
+        return viewer
+    import viewer
+    return viewer
+
+
 def register(ctx):
     """Register the engine and the cleanup-notice hooks.
 
@@ -47,3 +56,14 @@ def register(ctx):
     ctx.register_hook("pre_llm_call", hooks.pre_llm_call)
     ctx.register_hook("transform_tool_result", hooks.transform_tool_result)
     ctx.register_hook("transform_llm_output", hooks.transform_llm_output)
+    try:  # the dashboard is optional and must never break the engine; start_if_enabled is idempotent across both paths
+        viewer = _load_viewer_module()
+        register_command = getattr(ctx, "register_command", None)
+        if register_command is not None:
+            register_command("blocks", viewer.make_blocks_command(ctx),
+                             description="lynx_blocks statistics, cleanup request and dashboard controls",
+                             args_hint="[cleanup|dashboard_on|dashboard_off]")
+        viewer.start_if_enabled()
+    except Exception:
+        import logging
+        logging.getLogger("lynx_blocks").exception("lynx_blocks dashboard setup failed")

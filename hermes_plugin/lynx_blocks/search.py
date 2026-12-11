@@ -16,7 +16,7 @@ in the text, tier 1 = every word appears literally, tier 2 = only stemmed or spl
 stemmer and the splitting of identifiers also let ``context_ops`` match ``contexts ops``, and bm25 prefers short documents; an
 exact identifier must win.
 
-Dropped on user request (``DRP u=``, edge ``authorised_by``): DRP only removes a block from the context, so such a block is still
+Dropped on user request (legacy ``DRP u=``, edge ``authorised_by``; ticket 1220 removed ``u=``): DRP only removes a block from the context, so such a block is still
 found; its hit is marked ``(dropped on user request; LOD B-x to load)``; ``LOD`` loads it by its ID (decision on ticket 1110).
 """
 import re
@@ -105,24 +105,39 @@ def _now_line(op, now):
     return line
 
 
-def _render_hit(store, conn, session, target, inside, summary_chars, snippet):
-    """One ``B-x kind/state size where summary [| match: snippet] [mark]`` line (ticket 1120: shared by search and listing)."""
+def _hit_data(store, conn, session, target, inside, summary_chars, snippet):
+    """The fields of one hit (ticket 1210: the structured form the dashboard shows; :func:`_render_hit` formats it)."""
     info = store.info(target)
     row = conn.execute("SELECT session, created_at FROM blocks WHERE id = ?", (target,)).fetchone()
     kind = info["kind"]
     name = block_id.encode(target)
-    where = "%s %s" % ("here" if row["session"] == session else "other",
-                       time.strftime("%Y-%m-%d", time.localtime(row["created_at"])))
-    line = "%s  %s/%s  %s  %s  %s" % (name, kind, info["state"], _size(info["size"]), where,
-                                      summary_of(store, target, kind, summary_chars))
-    if snippet:
-        line += "  | match: " + snippet
-    if store.authorised_by(target):
-        line += "  (dropped on user request; LOD %s to load)" % name
+    dropped = bool(store.authorised_by(target))
+    return {"number": target, "id": name, "kind": kind, "state": info["state"], "size": info["size"],
+            "session": row["session"], "here": row["session"] == session,
+            "date": time.strftime("%Y-%m-%d", time.localtime(row["created_at"])),
+            "summary": summary_of(store, target, kind, summary_chars), "snippet": snippet or "",
+            "dropped": dropped, "in_context": (not dropped) and target in inside}
+
+
+def _hit_line(h):
+    """One ``B-x kind/state size where summary [| match: snippet] [mark]`` line from :func:`_hit_data` fields."""
+    line = "%s  %s/%s  %s  %s %s  %s" % (h["id"], h["kind"], h["state"], _size(h["size"]),
+                                         "here" if h["here"] else "other", h["date"], h["summary"])
+    if h["snippet"]:
+        line += "  | match: " + h["snippet"]
+    if h["dropped"]:
+        line += "  (dropped on user request; LOD %s to load)" % h["id"]
     else:
-        line += "  (in context)" if target in inside else "  (LOD %s to load)" % name
+        line += "  (in context)" if h["in_context"] else "  (LOD %s to load)" % h["id"]
     return line
 
+
+def _render_hit(store, conn, session, target, inside, summary_chars, snippet, hits=None):
+    """One hit line (ticket 1120: shared by search and listing); the fields are also appended to ``hits`` when given."""
+    h = _hit_data(store, conn, session, target, inside, summary_chars, snippet)
+    if hits is not None:
+        hits.append(h)
+    return _hit_line(h)
 
 
 def summary_of(store, bid, kind, limit):
@@ -158,11 +173,12 @@ class _Snippets:
         self.conn.close()
 
 
-def run_search(store, session, op, frontier, *, max_hits, summary_chars, pending=0, now=None):
+def run_search(store, session, op, frontier, *, max_hits, summary_chars, pending=0, now=None, hits=None):
     """Execute one SRC op; returns ``(text, reason)`` or raises :class:`SearchError`. ``frontier``: block numbers in the
     context of ``session``; ``pending``: blocks that are not in the index yet (the backfill ran out of time). The first
     line of the text is always ``now: <YYYY-MM-DD HH:MM> (<tz>)``; with time bounds it also shows the resolved ``range:``
-    (ticket 1120). ``now`` anchors the display only, bounds were resolved by the parser."""
+    (ticket 1120). ``now`` anchors the display only, bounds were resolved by the parser. ``hits``: optional list that receives
+    one field dict per hit, in order (ticket 1210, dashboard); the returned text is the same with or without it."""
     if not store.fts:
         raise SearchError("search is not available: this SQLite has no FTS5")
     now = time.time() if now is None else float(now)
@@ -204,7 +220,7 @@ def run_search(store, session, op, frontier, *, max_hits, summary_chars, pending
             lines.append(head + "no hits")
         else:
             lines.append(head + "%d hit%s" % (len(targets), "" if len(targets) == 1 else "s"))
-            lines.extend(_render_hit(store, conn, session, t, inside, summary_chars, None) for t in targets)
+            lines.extend(_render_hit(store, conn, session, t, inside, summary_chars, None, hits) for t in targets)
             lines.append("Load a hit with `LOD B-x` (`B-x:<from>-<to>` for lines); hits marked (in context) are already there.")
         return finish(lines, len(targets), None)
 
@@ -267,7 +283,7 @@ def run_search(store, session, op, frontier, *, max_hits, summary_chars, pending
     try:
         for target, (_, _, matched) in shown:
             snippet = snippets.get(store.content(matched), used[1]) if used else ""
-            lines.append(_render_hit(store, conn, session, target, inside, summary_chars, snippet))
+            lines.append(_render_hit(store, conn, session, target, inside, summary_chars, snippet, hits))
     finally:
         snippets.close()
     if shown:

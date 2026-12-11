@@ -26,4 +26,6 @@ def lynx_blocks_db(tmp_path, monkeypatch):
     db = tmp_path / "lynx_blocks.db"
     monkeypatch.setenv("LYNX_BLOCKS_DB", str(db))
     monkeypatch.setenv("LYNX_BLOCKS_CONFIG", str(tmp_path / "lynx_blocks_config.yaml"))
+    for name in ("LYNX_BLOCKS_VIEWER_HOST", "LYNX_BLOCKS_VIEWER_PORT", "LYNX_BLOCKS_VIEWER_ENABLED"):
+        monkeypatch.delenv(name, raising=False)  # the machine's dashboard settings must not change the defaults tests expect
     return db

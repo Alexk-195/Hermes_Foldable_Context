@@ -89,10 +89,12 @@ def test_database_has_no_content_and_files_only_content(lynx_blocks_db):
 def test_triggers_forbid_update_and_delete(lynx_blocks_db, table):
     s = Store()
     s.register_leaf("S", "user", "x", "u1")
+    keep = s.register_leaf("S", "user", "y", "u2")
     tree_ops.apply_ops(s, "S", parse_ops("FLD B-1Y stub"))
     s.log_usage("S", 1, 1, 1, 1, 1)
     s.record_commit("S", 1, 3)
     s.add_notice("S", "notice", "turn_start", 1, 1, 1)
+    tree_ops.apply_ops(s, "S", parse_ops("PRT %s" % block_id.encode(keep)))  # a row in table protections (ticket 1180)
     for sql in ("UPDATE %s SET rowid = rowid + 1000" % table, "DELETE FROM %s" % table):
         with pytest.raises(sqlite3.DatabaseError, match="append-only"):
             s.conn.execute(sql)

@@ -38,6 +38,11 @@ abstract: # abstracts of large leaves (ticket 1025): written in the background b
 search: # SRC, full-text search over the stored blocks (ticket 1110)
   max_hits: 10 # hits returned per SRC
   summary_chars: 300 # characters of the summary shown per hit
+viewer: # optional read-only browser dashboard (ticket 1160); binds to 127.0.0.1 by default, no authentication
+  enabled: false # true = start the dashboard at plugin startup; /blocks dashboard_on and dashboard_off change only the running process
+  port: 8765 # TCP port; read at process startup (and at each dashboard_on)
+
+
 ops: # context_ops parser limits
   max_ops: 50 # operations accepted per context_ops call
   max_ids: 200 # IDs or ranges accepted per field

@@ -58,8 +58,8 @@ def big(session, n=8):
 def test_schema_is_short_and_names_the_codes():
     desc = TOOL_SCHEMA["description"]
     assert TOOL_SCHEMA["name"] == "context_ops" and TOOL_SCHEMA["parameters"]["required"] == ["ops"]
-    assert len(desc) < 1700  # was 1450; SRC and the DRP hint (ticket 1110) added about 250
-    for word in ("B-x:<from>-<to>", "replace=", "cleanup line", "FLD", "LOD", "DRP", "..", "u=", "optional", "Protection"):
+    assert len(desc) < 1800  # was 1450; SRC and the DRP hint (ticket 1110) added about 250, PRT (ticket 1180) about 100
+    for word in ("B-x:<from>-<to>", "replace=", "cleanup line", "FLD", "LOD", "DRP", "..", "optional", "Protection"):
         assert word in desc
 
 
@@ -201,13 +201,12 @@ def test_drp_stub_and_originals_with_or_without_user_request(store):
     assert "line 1 DRP applied" in out
     out = s.ops("LOD %s" % un[1])
     assert "line 1 LOD applied" in out and "followup 0" in out
-    out = s.ops("DRP %s u=%s" % (un[0], un[-1]))
+    out = s.ops("DRP %s because it is done" % un[0])
     assert "line 1 DRP applied" in out
-    injected = s.conv.user("steer text", injected=True)
-    inj = s.names([injected])[0]
     old = s.names([pairs[1][0], pairs[1][1]])
-    out = s.ops("DRP %s..%s u=%s" % (old[0], old[1], inj))
-    assert "not a real user message" in out
+    out = s.ops("DRP %s..%s u=%s" % (old[0], old[1], un[-1]))
+    assert "DRP no longer takes u=; write DRP <ids> <text>" in out
+    assert "u=" not in TOOL_SCHEMA["description"]
     assert not any(str(m.get("content")).startswith("[%s]" % un[0]) for m in s.request())  # gone, the file stays
     assert store.info(block_id.decode(un[0])) is not None
 

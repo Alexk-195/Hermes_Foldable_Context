@@ -19,11 +19,13 @@ Rules, in the order they are checked:
 * LOD (ticket 1020): the only limit is the room before the cleanup line; items may be line ranges ``B-x:<from>-<to>``
   (stored on the ``loaded_from`` edge, shown in the item header); lines that an earlier LOD result still carries in the
   context are not loaded again; ``replace=<ids>`` drops old copies in the same op (DRP rules);
+* PRT (ticket 1180) permanently protects frontier blocks (table ``protections``, never deleted); those blocks are rejected by
+  FLD, DRP and LOD ``replace=`` like the transient protections. It writes no frontier snapshot;
 * SRC (ticket 1110) searches the stored blocks (:mod:`search`); it only reads: no frontier snapshot, no block state, but an
   ``ops`` row (query in ``raw``, number of hits in ``reason``). The index backfill of older blocks runs before the transaction;
 * DRP drops any unprotected block and leaves no trace of it in the context: its result only names the dropped IDs (no
-  headlines; ticket 1110 removed the hidden-facts note of ticket 1024). Optional ``u=`` records which real user asked for it,
-  with no other effect; a dropped block stays loadable by its ID.
+  headlines; ticket 1110 removed the hidden-facts note of ticket 1024). Ticket 1220 removed ``u=``; old drops keep their
+  ``authorised_by`` edge. A dropped block stays loadable by its ID.
 
 The caller passes the protection inputs (``protected``: set of block numbers; ``is_real_user``: callable or set).
 """
@@ -32,12 +34,12 @@ from typing import List, Optional
 
 try:
     from . import block_id, headlines, search
-    from .ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SrcOp
+    from .ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, ProtectOp, SrcOp
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import block_id
     import headlines
     import search
-    from ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, SrcOp
+    from ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, ProtectOp, SrcOp
 
 
 @dataclass
@@ -57,6 +59,9 @@ class OpResult:
     fill_after: int = 0
     loaded_chars: Optional[dict] = None  # applied LOD: per source block and total (also in ops.parsed)
     loaded_text: str = ""  # applied LOD: short size phrase for the result line
+
+
+PERMANENT_REASON = "permanently protected (PRT); it cannot be folded or dropped"
 
 
 class _Reject(Exception):
@@ -114,9 +119,11 @@ class _Call:
         self.last_loaded = None  # set by an applied LOD: {"parsed": ..., "text": ...}
         self.pool = pool  # kind -> reserved block numbers not yet used
         self.frontier = frontier
-        self.protected = frozenset(protected)
-        self.protected_reasons = (protected if isinstance(protected, dict)
-                                  else {block: "protected" for block in protected})
+        self.protected_reasons = dict(protected) if isinstance(protected, dict) \
+            else {block: "protected" for block in protected}
+        for block in store.protected_ids(session):  # ticket 1180: permanent PRT protection joins the transient rules
+            self.protected_reasons.setdefault(block, PERMANENT_REASON)
+        self.protected = frozenset(self.protected_reasons)
         self.is_real_user = is_real_user if callable(is_real_user) or is_real_user is None \
             else frozenset(is_real_user).__contains__
         self.max_ids = max_ids
@@ -322,7 +329,7 @@ class _Call:
         verb = "folded" if err.op == "FLD" else "dropped"
         text = err.rest.strip()
         build = (lambda e: "FLD %s %s" % (e, _short_text(text))) if err.op == "FLD" else \
-                (lambda e: ("DRP %s %s" % (e, text)).strip())
+                (lambda e: ("DRP %s %s" % (e, text)).strip())  # rest is the bare reason text
         return err.message + "".join("; " + n for n in notes) + self.hint(items, verb, build)
 
     def check_removable(self, ids, what):
@@ -364,8 +371,8 @@ class _Call:
         self.frontier = out
 
     def readable(self, bid):
-        """Block can be shown: it exists; returns an error text or None. A block dropped with ``u=`` is readable too: ``u=``
-        only records who asked for the drop (decision on ticket 1110)."""
+        """Block can be shown: it exists; returns an error text or None. Every existing block is readable, dropped or not
+        (decision on ticket 1110; since ticket 1220 there is no ``u=`` distinction; SRC output is unchanged)."""
         if self.store.info(bid) is None:
             return "unknown ID"
         return None
@@ -395,24 +402,31 @@ class _Call:
         self.replace_in_frontier(ids, new)
         return new, None, ""
 
+    def protect(self, op, op_id):
+        """PRT (ticket 1180): permanent, non-destructive protection of frontier blocks; all-or-nothing per line."""
+        ids = self.resolve(op.ids, True, "PRT")
+        have = self.store.protected_ids(self.session)
+        new = [b for b in ids if b not in have]
+        for b in new:
+            self.tx.add_protection(self.session, b, op_id)
+            self.protected_reasons[b] = PERMANENT_REASON
+        self.protected = frozenset(self.protected_reasons)
+        already = [b for b in ids if b in have]
+        parts = []
+        if new:
+            parts.append("protected permanently %s" % _names(new))
+        if already:
+            parts.append("already protected %s" % _names(already))
+        return None, None, "; ".join(parts)
+
     def drop(self, op, op_id):
         try:
             ids = self.check_removable(self.resolve(op.ids, True, "DRP"), "DRP")
         except _Reject as exc:
             raise _Reject(str(exc) + self.hint(op.ids, "dropped", lambda e: "DRP %s%s" % (
-                e, "" if op.u is None else " u=" + _name(op.u)))) from None
-        if op.u is not None:
-            if op.u in ids:
-                raise _Reject("u= %s is itself dropped by this op" % _name(op.u))
-            info = self.store.info(op.u)
-            if info is None:
-                raise _Reject("u= %s: unknown ID" % _name(op.u))
-            if info["kind"] != "leaf" or info["role"] != "user" or not (self.is_real_user and self.is_real_user(op.u)):
-                raise _Reject("u= %s is not a real user message" % _name(op.u))
+                e, "" if not op.reason else " " + op.reason))) from None
         for b in ids:
             self.tx.set_state(b, "dropped", None, op_id)
-            if op.u is not None:
-                self.tx.add_edge(b, op.u, "authorised_by", 0, op_id)
         self.replace_in_frontier(ids, None)
         names = _names(ids)
         return None, None, "dropped %s (loadable by ID, findable with SRC)" % (names if len(ids) <= 12 else "%d blocks" % len(ids))
@@ -611,13 +625,15 @@ def _subtract(ranges, taken):
 
 
 def _parsed(op):
-    """JSON-able form of a parsed op (IDs as ``B-x`` text); the free text stays only in ``ops.raw``."""
+    """JSON-able form of a parsed op (IDs as ``B-x`` text); FLD/LOD free text stays only in ``ops.raw``; a DRP ``reason=`` is also kept as ``user_reason``."""
     d = {"code": op.code}
     for key in ("ids", "r", "c"):  # r also for LOD replace=
         if hasattr(op, key):
             d[key] = [block_id.format_item(i) for i in getattr(op, key)]
     if getattr(op, "u", None) is not None:
         d["u"] = _name(op.u)
+    if getattr(op, "reason", None):  # DRP reason= (ticket 1190); distinct from ops.reason, the machine result detail
+        d["user_reason"] = op.reason
     if isinstance(op, SrcOp):
         d["here"] = op.here  # the query stays in ops.raw
     return d
@@ -672,14 +688,14 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
                 res = OpResult(op.line_no, op.raw, op.code, "applied")
                 call.last_loaded = None
                 handler = {"FLD": call.fold, "LOD": call.load, "DRP": call.drop,
-                           "SRC": call.search}[op.code]
+                           "PRT": call.protect, "SRC": call.search}[op.code]
                 try:
                     res.new_block, res.content, res.reason = handler(op, op_id)
                     if call.last_loaded is not None:
                         res.loaded_chars = call.last_loaded["parsed"]
                         res.loaded_text = call.last_loaded["text"]
                         parsed["loaded_chars"] = res.loaded_chars
-                    if op.code != "SRC":  # SRC leaves the frontier alone: no new snapshot
+                    if op.code not in ("SRC", "PRT"):  # SRC and PRT leave the frontier alone: no new snapshot
                         tx.set_frontier(session, op_id, call.frontier)
                         fill = store._fill(call.frontier)
                 except _Reject as exc:

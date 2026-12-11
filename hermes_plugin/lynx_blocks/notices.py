@@ -57,8 +57,8 @@ FIRST_LINE_CHARS = 100  # maximum candidate-snippet width in a notice
 
 SYNTAX_REMINDER = (
     "context_ops syntax, one op per line: FLD <ids> <stub you write> "
-    "| LOD <ids> (part: B-x:<from>-<to>) | DRP <ids>; DRP is a normal way to remove what is no longer needed; u=<real user ID> is optional. "
-    "u= only records who asked; a dropped block stays loadable by ID. FLD keeps a stub; DRP does not. <ids> are B-a, B-a,B-b or "
+    "| LOD <ids> (part: B-x:<from>-<to>) | DRP <ids> [<text>] | PRT <ids> (protect permanently: protected blocks can never be folded or dropped); DRP is a normal way to remove what is no longer needed. "
+    "A dropped block stays loadable by ID. FLD keeps a stub; DRP does not. <ids> are B-a, B-a,B-b or "
     "B-a..B-d. %s To see folded content again use LOD, do not re-read the file.")
 NO_ECHO = {"prefix": "Do not write block IDs at the start of your replies.",
            "suffix": "Do not write block IDs in your replies.",
@@ -198,9 +198,10 @@ def candidates(store, session, config, limit=MAX_LISTED):
     if config.keep_pairs > 0:
         for u in calls[-config.keep_pairs:]:
             protected.update(u)
+    permanent = store.protected_ids(session)  # ticket 1180: PRT blocks can never be folded
     out = []
     for u in units:
-        if any(j in protected for j in u):
+        if any(j in protected for j in u) or any(nodes[j].block_id in permanent for j in u):
             continue
         chars = sum(len(nodes[j].text) for j in u)
         ids = [nodes[j].block_id for j in u]

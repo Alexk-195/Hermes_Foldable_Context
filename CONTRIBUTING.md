@@ -112,6 +112,8 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `abstract.parallel` | `LYNX_BLOCKS_ABSTRACT_PARALLEL` | `2` | Abstract calls at the same time. |
 | `search.max_hits` | `LYNX_BLOCKS_SEARCH_MAX_HITS` | `10` | Hits returned by one `SRC` (full-text search over the stored blocks, tickets 1110, 1120); also the cap of the listing mode (`SRC` with time bounds but no query). |
 | `search.summary_chars` | `LYNX_BLOCKS_SEARCH_SUMMARY_CHARS` | `300` | Characters of the summary shown per `SRC` hit (abstract, stub/summary text or headline; the match snippet is added). |
+| `viewer.enabled` | `LYNX_BLOCKS_VIEWER_ENABLED` | `false` | Start the read-only browser dashboard (ticket 1160) at plugin startup; `/blocks dashboard_on` / `dashboard_off` change only the running process, never the config file. |
+| `viewer.port` | `LYNX_BLOCKS_VIEWER_PORT` | `8765` | Dashboard TCP port (1-65535), bound to `127.0.0.1` only; read when the server starts. |
 | `ops.max_ops` | — | `50` | Operations accepted per `context_ops` call. |
 | `ops.max_ids` | — | `200` | IDs or ranges accepted per field. |
 | `ops.target_text` | — | `500` | Recommended stub/focus length in characters. |

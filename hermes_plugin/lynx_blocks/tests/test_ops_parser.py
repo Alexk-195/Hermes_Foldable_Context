@@ -75,11 +75,10 @@ def test_lod_line_range_errors(line, fragment):
     err(line, fragment)
 
 
-def test_drp_plain_and_with_user():
+def test_drp_plain_and_u_removed():
     r = one("DRP %s" % A)
     assert isinstance(r, DropOp) and r.ids == [1] and r.u is None
-    r = one("DRP %s u=%s" % (A, D))
-    assert r.ids == [1] and r.u == 10
+    err("DRP %s u=%s" % (A, D), "DRP no longer takes u=; write DRP <ids> <text>")
     assert one("DRP %s..%s" % (A, C)).ids == [IdRange(1, 3)]
 
 
@@ -93,7 +92,7 @@ def test_aliases_and_case():
         assert isinstance(r, cls) and r.code == "FLD"
     assert one("LOAD %s" % A).code == "LOD"
     assert one("drop %s" % A).code == "DRP"
-    assert one("DROP %s user=%s" % (A, B)).u == 2
+    err("DROP %s user=%s" % (A, B), "DRP no longer takes u=")
 
 
 def test_forgiving_formatting():
@@ -132,15 +131,13 @@ def test_one_bad_line_does_not_stop_others():
     ("FLD 12 stub", "no prefix"),
     ("FLD r=B-1Y stub", "does not take r="),
     ("LOD B-1Y u=B-2W", "does not take u="),
-    ("LOD B-1Y extra", "unexpected text"),
     ("LOD B-1Y c=B-2W", "unknown field c="),
-    ("DRP B-1Y why", "unexpected text"),
-    ("DRP B-1Y u=B-2W,B-1Y", "exactly one"),
-    ("DRP B-1Y u=", "needs block IDs"),
-    ("DRP B-1Y u=B-2W u=B-2W", "duplicate field u="),
-    ("DRP B-1Y u=B-7K3X", "invalid ID"),
-    ("DRP u=B-2W", "needs block IDs first"),
-    ("DRP B-1Y u=%s..%s" % (A, B), "exactly one"),
+    ("DRP B-1Y u=B-2W,B-1Y", "no longer takes u="),
+    ("DRP B-1Y u=", "no longer takes u="),
+    ("DRP B-1Y u=B-2W u=B-2W", "no longer takes u="),
+    ("DRP B-1Y u=B-7K3X", "no longer takes u="),
+    ("DRP u=B-2W", "no longer takes u="),
+    ("DRP B-1Y u=%s..%s" % (A, B), "no longer takes u="),
 ])
 def test_rejected_lines(line, fragment):
     err(line, fragment)
@@ -214,7 +211,7 @@ def test_fuzz_never_raises():
 
 def test_fuzz_mutated_valid_lines():
     rng = random.Random(7)
-    base = ["FLD %s..%s stub" % (A, D), "LOD %s,%s" % (A, B), "DRP %s u=%s" % (A, B)]
+    base = ["FLD %s..%s stub" % (A, D), "LOD %s,%s" % (A, B), "DRP %s" % A]
     for _ in range(5000):
         s = list(rng.choice(base))
         for _ in range(rng.randint(1, 4)):

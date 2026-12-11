@@ -413,5 +413,5 @@ def protected_blocks(conv_messages, by_uid, is_real_user_msg, keep_users=2, keep
 
 
 def real_user_blocks(conv_messages, by_uid, is_real_user_msg):
-    """Set of block numbers of real user rows (for ``DRP B-x u=B-y``)."""
+    """Set of block numbers of real user rows (protection inputs; formerly also for ``DRP u=``, removed in ticket 1220)."""
     return {by_uid[message_uid(m)] for m in conv_messages if message_uid(m) in by_uid and is_real_user_msg(m)}
