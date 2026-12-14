@@ -10,6 +10,8 @@ The main model applies operations immediately through the `context_ops` tool. Bl
 
 > **Requirement:** HFC currently needs the `lynx-blocks` branch of the Hermes fork [Alexk-195/hermes-agent](https://github.com/Alexk-195/hermes-agent/tree/lynx-blocks); upstream Hermes lacks the required host hooks.
 
+**Demo:** a recorded session with Inkling 2 Mini driving HFC: [cortexit.de/projekte/hermes-demo](https://cortexit.de/projekte/hermes-demo)
+
 Tooling: `./context.py` prints the project overview for agents (see `CLAUDE.md`). The `Lynx_Search_Agents` MCP server can search open-source agent implementations for implementation details.
 
 ## Overview
