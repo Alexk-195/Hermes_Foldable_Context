@@ -17,8 +17,14 @@ tokenizer and model compatibility). Same word as the op, so the model needs no e
 2. **Echo stripping.** `_TAG` in `message_blocks.py` accepts only `[B-x]`. Extend it to `[B-x PRT]` / `⟦B-x PRT⟧` so an
    echoed protected tag (also a model that writes `[B-x PRT]` for a block it just protected) is stripped like an echoed ID.
    Keep the invented-ID tolerance (wrong check character).
-3. **Op parser.** `FLD`, `LOD`, `DRP`, `PRT` accept `B-x` only; make sure `B-x PRT` copied from the context is not
-   misread (the `_ID_LIKE` guard of ticket 1220, the id list parser, `PRT` as a word after an id). Add tests.
+3. **Op parser: robust and tolerant (owner requirement).** Everything the model writes is parsed leniently and must not
+   raise an error that costs a tool call when the intent is clear. `FLD`, `LOD`, `DRP`, `PRT` must accept, with the
+   same result as the plain id: `B-x`, `[B-x]`, `[B-x PRT]`, `⟦B-x PRT⟧`, `B-x PRT`, lower case `b-x`/`prt`, an id with or
+   without brackets in a list or range (`B-a, B-b`, `B-a..B-c`, `[B-a PRT]..[B-c]`), extra spaces or newlines, a trailing
+   `PRT` word after an id, and an echoed protected tag copied from the context. Only a truly ambiguous or empty line is
+   rejected, and then the message says what was expected and shows a corrected example line. A wrong check character
+   stays tolerated as today. `PRT` after an id is never read as free text (the stub, reason or note) and never as an
+   id. Check the `_ID_LIKE` guard of ticket 1220. Add table-driven tests with many variants (also for the other ops).
 4. **Texts.** One sentence in the `context_ops` tool description and the system prompt block: "A block tagged
    `[B-x PRT]` is permanently protected: it stays and cannot be folded or dropped". Keep the tool schema under the
    length test (< 1800 chars) and the skill `context-cleanup/SKILL.md` in step.
@@ -34,7 +40,7 @@ number into the result. If it is large, rendering the protection only in a notic
 ## Acceptance Criteria
 - [ ] A protected leaf, stub and loaded block render with `PRT` in the tag in all three id styles; unprotected blocks are unchanged byte for byte.
 - [ ] An assistant text echoing `[B-x PRT]` or `⟦B-x PRT⟧` is stripped like `[B-x]`.
-- [ ] `FLD`/`DRP`/`LOD`/`PRT` lines still parse with ids copied from the context; `B-x PRT` is never read as a text or as two ids.
+- [ ] `FLD`/`DRP`/`LOD`/`PRT` accept every tolerant variant listed in item 3 with the result of the plain id, and give no error for them; a rejected line names the expected shape and shows a corrected example. `B-x PRT` is never read as text or as two ids.
 - [ ] Tool description, system prompt block and skill mention the tag; length test passes.
 - [ ] Tests in `hermes_plugin/lynx_blocks/tests` (render per style, echo strip, parser, one request with a mixed frontier); full suite green.
 - [ ] Cache effect measured and written into `1240_ticket_result.md`.
