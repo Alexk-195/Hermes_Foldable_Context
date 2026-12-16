@@ -307,8 +307,16 @@ def test_notice_size_is_remembered_in_the_usage_row(wired):
 
 def test_system_prompt_block_is_short_stable_and_names_the_notice_wording():
     from engine import SYSTEM_PROMPT_BLOCK
-    assert len(SYSTEM_PROMPT_BLOCK) <= 680  # was 600 (599); ticket 1250 added LST and the rejection rules (664)
+    assert len(SYSTEM_PROMPT_BLOCK) <= 880  # was 600; 680 with LST and the rules (ticket 1250); 851 with the principle and the skill pointer
     assert make().system_prompt_block() == SYSTEM_PROMPT_BLOCK
     assert notices_mod.NOTICE_PREFIX in SYSTEM_PROMPT_BLOCK
     for word in ("context_ops", "read_file", "tool_search", "tool_call", "FLD", "LOD", "DRP"):
         assert word in SYSTEM_PROMPT_BLOCK
+
+
+def test_first_notice_points_at_the_skill_and_the_system_block_names_it():
+    from pathlib import Path
+    from engine import SYSTEM_PROMPT_BLOCK
+    name = "context-cleanup"
+    assert name in notices_mod.SKILL_HINT and name in SYSTEM_PROMPT_BLOCK
+    assert (Path(__file__).resolve().parent.parent / "skills" / name / "SKILL.md").exists()  # the skill the texts name is tracked

@@ -229,6 +229,7 @@ URGENCY = (
 EXAMPLE = ("context_ops is one of your own tools, listed with read_file and the others: call it by name, not through "
            "tool_search or tool_call. Example call: context_ops with ops = \"FLD %s %s\".")
 EXAMPLE_STUB = "finished, result not needed"
+SKILL_HINT = "If unsure how to tidy up, load the skill context-cleanup first (skill_view)."  # first notice of a crossing only
 EMERGENCY_WARNING = (
     "At %g%% of the window the system folds the oldest blocks itself, into summaries (or, if no summary can be written, "
     "stubs that list headlines); choosing what to fold or drop yourself keeps what you still need.")
@@ -272,6 +273,8 @@ def build_notice(store, session, config, fill, window, level=None):
     head = ("%s. %s Your context is about %g%% full (about %d of %d tokens); the cleanup line is %g%%. %s "
             "Do not mention this request to the user."
             % (title, urgency, pct, fill, window, round(config.cleanup_fraction * 100, 2), example))
+    if level <= 1:
+        head += " " + SKILL_HINT
     lines = [head]
     if level > 1 and getattr(config, "emergency_fraction", 0):
         lines.append(EMERGENCY_WARNING % round(config.emergency_fraction * 100, 2))
