@@ -49,6 +49,16 @@ See docs/paper/lynx_blocks.tex (repo root) for the method, implementation and ac
 
 License: MIT, see LICENSE at the repository root.
 
+## Skill `context-cleanup`
+
+The skill that tells the model how to clean up its context lives in this repository: `skills/context-cleanup/SKILL.md` (source of truth, tracked by git). Hermes finds skills under `$HERMES_HOME/skills/<category>/<name>/`, so install it with a directory symlink and edits stay in the repository:
+
+```
+ln -s "$(pwd)/hermes_plugin/lynx_blocks/skills/context-cleanup" "$HERMES_HOME/skills/productivity/context-cleanup"
+```
+
+Replace an existing copy first (`mv` it away). Check with `hermes skills list`. The skill names every rejection rule; a test compares it with the rule table.
+
 ## Rejection rules (ticket 1250)
 
 The rules under which an op line is rejected are written in the text the model reads from the start: the system prompt block (`engine.SYSTEM_PROMPT_BLOCK`, shortest form), the `context_ops` tool description (`tool_description`, every rule with its default numbers) and the skill `context-cleanup`. Both texts are built from one table, `ops_parser.RULES`; every rejection of such a kind ends with `(rule: <name>)`, so the reply names the rule that is in the list. A test (`tests/test_lst_1250.py`) produces every reason the code has, checks that it carries a rule of the table, and that system block, tool description, this README and the skill name every rule. A line is all or nothing: one rejected line changes nothing, the other lines of the call still run; one protected block in a list rejects the whole line (fold unprotected blocks separately or use `LST` first).

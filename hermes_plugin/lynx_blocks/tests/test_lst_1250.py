@@ -291,9 +291,9 @@ def test_readme_and_skill_list_every_rule():
     readme = (PLUGIN / "README.md").read_text()
     assert "Rejection rules (ticket 1250)" in readme
     texts = [readme]
-    skill = Path.home() / ".hermes_dev/skills/productivity/context-cleanup/SKILL.md"
-    if skill.exists():
-        texts.append(skill.read_text())
+    skill = PLUGIN / "skills" / "context-cleanup" / "SKILL.md"  # the repo copy is the source of truth (installed by symlink)
+    assert skill.exists()
+    texts.append(skill.read_text())
     for text in texts:
         for name in RULES:
             assert "`%s`" % name in text, name
