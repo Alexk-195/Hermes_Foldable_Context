@@ -35,7 +35,7 @@ DEFAULTS: dict[str, Any] = {
                  "parallel": 2, "max_chars": 1500},
     "search": {"max_hits": 10, "summary_chars": 300},
     "viewer": {"enabled": False, "port": 8765, "host": "127.0.0.1"},
-    "ops": {"max_ops": 50, "max_ids": 200, "target_text": 500, "max_text": 1500},
+    "ops": {"max_ops": 50, "max_ids": 200, "target_text": 500, "max_text": 1500, "list_rows": 100},
 }
 _ENVIRONMENT = {
     "db": "LYNX_BLOCKS_DB",
@@ -78,7 +78,7 @@ _FRACTIONS = {"cleanup_fraction", "emergency_fraction", "emergency_target", "not
 _NONNEGATIVE = {"protect_users", "protect_pairs", "emergency.time_budget", "emergency.loop_budget"}
 _POSITIVE = {"chars_per_token", "sum.timeout", "sum.max_tokens", "emergency.chunk_tokens", "emergency.parallel", "abstract.min_chars", "abstract.timeout",
              "abstract.max_tokens", "abstract.parallel", "abstract.max_chars", "ops.max_ops", "ops.max_ids",
-             "ops.target_text", "ops.max_text", "search.max_hits", "search.summary_chars", "viewer.port"}
+             "ops.target_text", "ops.max_text", "ops.list_rows", "search.max_hits", "search.summary_chars", "viewer.port"}
 
 
 def _load_yaml():

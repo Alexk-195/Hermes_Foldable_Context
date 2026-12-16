@@ -118,6 +118,7 @@ and before each `context_ops` call, so edits take effect without a gateway resta
 | `ops.max_ids` | — | `200` | IDs or ranges accepted per field. |
 | `ops.target_text` | — | `500` | Recommended stub/focus length in characters. |
 | `ops.max_text` | — | `1500` | Hard stub/focus length limit in characters. |
+| `ops.list_rows` | — | `100` | Rows of one `LST` (block list) result; more are counted, not shown (ticket 1250). |
 
 `SRC` syntax (ticket 1120): `SRC [s=here|all] [since=<when>] [until=<when>] [<query>]`. `<when>` is an absolute local date `YYYY-MM-DD` (day bounds cover the whole local day), `today`, `yesterday`, or `<n>h` / `<n>d` / `<n>w` (back from now). Fields come first, in any order, each at most once; a word without `=` is the query. An empty query with at least one bound lists the newest blocks in the range (newest first, via `ORDER BY id`, capped by `search.max_hits`, summary-only lines). `since`/`until` filter on the block's creation time (`blocks.created_at`); an abstract hit is filtered, ranked and shown by its leaf's time. A fold carries the fold time, not the age of the lines it folded. Every `SRC` result starts with a `now:` line (and `range:` when bounds were given), so the model sees the current local date and the resolved bounds.
 

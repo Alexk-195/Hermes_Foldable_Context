@@ -245,7 +245,7 @@ def test_tool_text_and_settings(monkeypatch, tmp_path):
     assert "SRC" in tool_description("tools_only")
     if importlib.util.find_spec("agent") is not None:  # engine.py needs Hermes; the pure suite checks the rest
         from engine import SYSTEM_PROMPT_BLOCK
-        assert "SRC searches all stored blocks, also folded and dropped ones" in SYSTEM_PROMPT_BLOCK
+        assert "SRC searches all stored blocks" in SYSTEM_PROMPT_BLOCK  # shortened in ticket 1250 (room for the rules)
     assert DEFAULTS["search"] == {"max_hits": 10, "summary_chars": 300}
     monkeypatch.setenv("LYNX_BLOCKS_SEARCH_MAX_HITS", "3")
     monkeypatch.setenv("LYNX_BLOCKS_SEARCH_SUMMARY_CHARS", "99")

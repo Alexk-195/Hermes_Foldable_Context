@@ -57,7 +57,7 @@ FIRST_LINE_CHARS = 100  # maximum candidate-snippet width in a notice
 
 SYNTAX_REMINDER = (
     "context_ops syntax, one op per line: FLD <ids> <stub you write> "
-    "| LOD <ids> (part: B-x:<from>-<to>) | DRP <ids> [<text>] | PRT <ids> (protect permanently: protected blocks can never be folded or dropped); DRP is a normal way to remove what is no longer needed. "
+    "| LOD <ids> (part: B-x:<from>-<to>) | DRP <ids> [<text>] | PRT <ids> (protect permanently: protected blocks can never be folded or dropped) | LST [<ids>] (list blocks with protection flags, read only); DRP is a normal way to remove what is no longer needed. "
     "A dropped block stays loadable by ID. FLD keeps a stub; DRP does not. <ids> are B-a, B-a,B-b or "
     "B-a..B-d. %s To see folded content again use LOD, do not re-read the file.")
 NO_ECHO = {"prefix": "Do not write block IDs at the start of your replies.",
@@ -244,6 +244,20 @@ def notices_in_cycle(store, session):
     return count
 
 
+def protection_summary(config, permanent):
+    """``protected now: current and last 2 user messages, newest 3 tool pairs, 4 PRT`` (ticket 1250): the transient rules that
+    are active with the configured numbers and the count of permanent ones in the context. No tag per block carries the
+    transient ones (they change every turn; a tag would break the prompt cache); ``LST`` shows the flag per block."""
+    users, pairs = getattr(config, "keep_users", 0), getattr(config, "keep_pairs", 0)
+    parts = ["current and last %d user messages" % users if users > 0 else "current user message"]
+    if pairs > 0:
+        parts.append("newest %d tool pairs" % pairs if pairs != 1 else "newest tool pair")
+    parts.append("the running context_ops call")
+    if permanent:
+        parts.append("%d PRT" % permanent)
+    return "protected now: " + ", ".join(parts)
+
+
 def build_notice(store, session, config, fill, window, level=None):
     """The text of the cleanup notice (fill level, largest foldable blocks, syntax reminder). ``level``: how many notices
     this one is since the fill was last below the line (1 = the first; default: this one comes after the ones in the
@@ -268,6 +282,7 @@ def build_notice(store, session, config, fill, window, level=None):
     else:
         lines.append("No foldable blocks are listed right now. Some blocks may become foldable later.")
     left_out = len(store.protected_ids(session) & set(store.frontier(session)))  # ticket 1240
+    lines.append(protection_summary(config, left_out))  # ticket 1250: end of the request, so the cached prefix is untouched
     if left_out:
         lines.append("%d permanently protected block%s (tag PRT) left out of this list." % (left_out, "" if left_out == 1 else "s"))
     lines.append(SYNTAX_REMINDER % NO_ECHO.get(getattr(config, "id_style", "prefix"), NO_ECHO["prefix"]))

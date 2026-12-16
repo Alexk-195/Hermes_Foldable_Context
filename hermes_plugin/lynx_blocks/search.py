@@ -140,6 +140,24 @@ def _render_hit(store, conn, session, target, inside, summary_chars, snippet, hi
     return _hit_line(h)
 
 
+def block_row(store, bid, flag="", note="", width=80):
+    """One row of an ``LST`` result (ticket 1250): ``B-x  kind  role  size  [flag]  [note]  first line``. The layout follows the
+    dashboard's child list (ID, kind, role, size, first line); ``flag`` is ``PRT`` or ``protected: <rule>``, ``note`` says why a
+    block is not in the context."""
+    info = store.info(bid)
+    if info is None:
+        return "%s  (no stored content)" % block_id.encode(bid)
+    first = ""
+    for line in store.content(bid).splitlines():
+        if line.strip():
+            first = _cut(line, width)
+            break
+    parts = [block_id.encode(bid), info["kind"], info["role"] or "-", _size(info["size"])]
+    parts += [x for x in (flag, "[%s]" % note if note else "") if x]
+    parts.append(first)
+    return "  ".join(parts)
+
+
 def summary_of(store, bid, kind, limit):
     """Summary of a block: its abstract; for a fold/summary its own text; else its headline. At most ``limit`` characters."""
     if kind == "leaf":

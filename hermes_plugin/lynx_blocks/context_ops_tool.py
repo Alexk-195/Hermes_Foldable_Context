@@ -17,13 +17,13 @@ from typing import Optional
 try:
     from . import block_id
     from .message_blocks import protected_blocks, real_user_blocks, register_messages
-    from .ops_parser import OpsLimits, parse_ops
+    from .ops_parser import OpsLimits, parse_ops, rule_list
     from .settings import DEFAULTS, SettingsLoader
     from .tree_ops import apply_ops
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import block_id
     from message_blocks import protected_blocks, real_user_blocks, register_messages
-    from ops_parser import OpsLimits, parse_ops
+    from ops_parser import OpsLimits, parse_ops, rule_list
     from settings import DEFAULTS, SettingsLoader
     from tree_ops import apply_ops
 
@@ -45,25 +45,25 @@ _ID_OUTRO = {
 
 
 def tool_description(style="prefix"):
-    """The tool description for the block-ID rendering ``style`` (ticket 1023; only the two ID sentences differ)."""
+    """The tool description for the block-ID rendering ``style`` (ticket 1023; only the two ID sentences differ). The rejection
+    rules (ticket 1250) come from ``ops_parser.RULES``."""
     style = style if style in _ID_INTRO else "prefix"
     return (
         "Edit your own context. " + _ID_INTRO[style] +
         "One op per line in `ops`:\n"
-        "FLD <ids> <stub>  fold blocks into one short stub you write (lossless; the stub lists its sources)\n"
-        "LOD <ids> [replace=<ids>]  load back what a stub or summary stands for (arrives in this tool result); only the room before the cleanup line "
-        "limits it. Part of a big block: B-x:<from>-<to> or B-x:<from>- (lines, 1-based); lines already in your context are skipped; "
-        "replace=<ids> drops the old copy (call and result). To see folded content again use LOD, do not re-read the file\n"
-        "DRP <ids> [<text>]  drop what is no longer needed; nothing of it stays in the context, but it stays loadable by ID and findable with SRC. "
-        "To keep only a result: write it first (your reply or a FLD stub), then DRP the rest. The text is an optional reason. "
-        "FLD keeps a stub; DRP does not.\n"
-        "PRT <ids> [<text>]  protect blocks permanently (no undo; use sparingly). A block tagged [B-x PRT] is permanently protected: it stays and cannot be folded or dropped\n"
-        "SRC [s=here] [since=7d] [until=YYYY-MM-DD] <words>  search blocks incl. folded/dropped; time: <when>=YYYY-MM-DD, today, yesterday or <n>h/d/w; a fold carries the fold time; load LOD\n"
-        "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
-        "A FLD stub has at most 500 characters; shorter stubs are preferred. "
-        "A tool call and its result are always handled together. Protection: system prompt; current/previous N real users "
-        "(fold in later turns); last K tool pairs (after more calls/next turn); active context_ops call. "
-        "Ops run at once; the result lists applied and rejected ops with reasons and the fill level. "
+        "FLD <ids> <stub>  fold blocks into one stub (lossless). The stub is all you keep: name what you need later "
+        "(IDs, paths, decisions, open questions), at most 500 characters, end with how to get the detail back (LOD); "
+        "the range is added for you\n"
+        "LOD <ids> [replace=<ids>]  load back what a stub stands for (arrives in this result; limited by the room before the cleanup line). "
+        "Part of a block: B-x:<from>-<to> or B-x:<from>-; replace=<ids> drops the old copy; use LOD, do not re-read the file\n"
+        "DRP <ids> [<text>]  drop what is no longer needed (still loadable by ID, findable with SRC); text = optional reason. "
+        "To keep a result, write it first (reply or FLD stub), then DRP the rest\n"
+        "PRT <ids> [<text>]  protect permanently (no undo, use sparingly); [B-x PRT] blocks stay\n"
+        "LST [<ids>]  list blocks (default: the whole context): ID, kind, role, size, protection, first line; read only\n"
+        "SRC [s=here] [since=7d] [until=YYYY-MM-DD] <words>  search blocks incl. folded/dropped; <when> = YYYY-MM-DD, today, yesterday, <n>h/d/w\n"
+        "<ids>: B-a, B-a,B-b, ranges B-a..B-d (all blocks between, in context order; the result names them). "
+        "A rejected line changes nothing, the others still run; a line is all or nothing (one protected block rejects it). "
+        "Rejection rules, named in the reply: " + rule_list("tool") + ". "
         + _ID_OUTRO[style])
 
 
@@ -253,7 +253,7 @@ def run_context_ops(store, session, args, messages, *, config, is_real_user_msg,
                         room_chars=_room_chars(config, context_length, before),
                         loaded_to_frontier=False, complete_pairs=config.id_style == "tools_only",
                         chars_per_token=config.chars_per_token, search_max_hits=config.search_max_hits,
-                        search_summary_chars=config.search_summary_chars)
+                        search_summary_chars=config.search_summary_chars, list_rows=config.limits.list_rows)
     applied = sum(1 for r in results if r.status == "applied")
     lines = ["context_ops: %d applied, %d rejected" % (applied, len(results) - applied)]
     loaded = []
@@ -261,7 +261,7 @@ def run_context_ops(store, session, args, messages, *, config, is_real_user_msg,
         line = "line %d %s %s" % (r.line_no, r.code, r.status)
         if r.new_block is not None and r.code in ("FLD", "LOD"):
             line += " (new block %s)" % block_id.encode(r.new_block)
-        extra = [part for part in (r.loaded_text, r.reason) if part]
+        extra = [part for part in (r.resolved, r.loaded_text, r.reason) if part]  # ticket 1250: resolved ranges first
         if extra:
             line += ": " + "; ".join(extra)
         lines.append(line)

@@ -14,6 +14,7 @@ an :class:`block_id.IdRange`, resolved against the context by ticket 1014)::
     DRP <ids> [<text>]                drop any unprotected block; optional text is the reason (ticket 1190; the older form
                                       reason=<text> still works); u= was removed (ticket 1220) and is rejected
     PRT <ids> [<text>]                permanently protect blocks (ticket 1180); alias PROTECT
+    LST [<ids>] [<text>]              read-only block list (ticket 1250); alias LIST; without IDs the whole context
 
 Every op line has one shape: ``CODE <ids> [fields] [<text>]``. The text is the rest of the line: the stub of FLD (required),
 the reason of DRP, a note of LOD and PRT (kept in ``ops.raw`` only). Only FLD needs it. A block ID in the text position is
@@ -46,8 +47,41 @@ except ImportError:  # loaded as a top-level module (tests, loading by file path
     import block_id
     from settings import DEFAULTS
 
-CODES = ("FLD", "LOD", "DRP", "SRC", "PRT")
-ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SEARCH": "SRC", "PROTECT": "PRT"}
+CODES = ("FLD", "LOD", "DRP", "SRC", "PRT", "LST")
+ALIASES = {"FOLD": "FLD", "LOAD": "LOD", "DROP": "DRP", "SEARCH": "SRC", "PROTECT": "PRT", "LIST": "LST"}
+
+# Ticket 1250: the rules under which an op line is rejected. Every rejection of one of these kinds ends with ``(rule: <name>)``;
+# the model-facing texts (system prompt block, tool description) are built from this table, README and skill name the same
+# keys, and a test compares them with the reasons the code produces. ``tool``: wording in the tool description
+# (``{users}``, ``{pairs}``, ``{ids}``, ``{ops}``, ``{stub}`` are the defaults); ``sys``: shortest form for the system prompt.
+RULES = {
+    "system": {"tool": "system prompt", "sys": "the system prompt"},
+    "user": {"tool": "current and last {users} real user messages", "sys": "current and last user messages"},
+    "recent": {"tool": "newest {pairs} tool pairs of this turn", "sys": "newest tool pairs"},
+    "running": {"tool": "this context_ops call", "sys": "this call"},
+    "PRT": {"tool": "blocks tagged PRT", "sys": "PRT blocks"},
+    "pair": {"tool": "tool call without its result or the reverse", "sys": "half a tool pair"},
+    "context": {"tool": "unknown IDs, blocks not in the context (LOD first), range ends outside it",
+                "sys": "blocks not in context"},
+    "limit": {"tool": "more than {ids} IDs, {ops} ops, stub over {stub} characters", "sys": "limits"},
+    "load": {"tool": "LOD over the room before the cleanup line, nothing to load", "sys": "LOD too large"},
+}
+
+
+def rule_list(form):
+    """The rejection rules as text for the model (ticket 1250). ``form`` ``"tool"``: ``name: wording; ...`` with the default numbers
+    (tool description); ``"sys"``: the shortest wording, comma separated (system prompt block)."""
+    numbers = {"users": DEFAULTS["protect_users"], "pairs": DEFAULTS["protect_pairs"], "ids": DEFAULTS["ops"]["max_ids"],
+               "ops": DEFAULTS["ops"]["max_ops"], "stub": DEFAULTS["ops"]["max_text"]}
+    if form == "sys":
+        return ", ".join(r["sys"] for r in RULES.values())
+    return "; ".join("%s: %s" % (name, r["tool"].format(**numbers)) for name, r in RULES.items())
+
+
+def rule_tag(rule):
+    """`` (rule: <name>)``, appended to a rejection of that kind."""
+    assert rule in RULES, rule
+    return " (rule: %s)" % rule
 SRC_MAX_QUERY = 200  # characters of a SRC query (ticket 1110); the since=/until= fields do not count (ticket 1120)
 SRC_MAX_LINES = 3  # SRC lines accepted per call
 _FIELD_NAMES = {"r": "r", "replace": "r", "u": "u", "user": "u"}
@@ -59,12 +93,14 @@ _USAGE = {
     "DRP": "DRP <ids> [<text>]",
     "PRT": "PRT <ids> [<text>]",
     "SRC": "SRC [s=here|all] [since=<when>] [until=<when>] <query>",
+    "LST": "LST [<ids>] [<text>]",
 }
 _EXAMPLES = {  # ticket 1240: a corrected example line shown with a rejected line
     "FLD": "FLD B-7K3Q..B-2N8P finished, result not needed",
     "LOD": "LOD B-7K3Q",
     "DRP": "DRP B-7K3Q,B-8M2P no longer needed",
     "PRT": "PRT B-7K3Q",
+    "LST": "LST B-7K3Q..B-2N8P",
 }
 _NO_U = "DRP no longer takes u=; write DRP <ids> <text>"  # ticket 1220: the one message for any u= field
 _U_RE = re.compile(r"(?:u|user)\s*=", re.I)
@@ -83,6 +119,7 @@ class OpsLimits:
     max_ids: int = DEFAULTS["ops"]["max_ids"]  # items (IDs or ranges) per field; resolved blocks are limited later
     target_text: int = DEFAULTS["ops"]["target_text"]  # length the model is asked to keep stub/focus texts within
     max_text: int = DEFAULTS["ops"]["max_text"]  # hard limit: only longer texts are rejected
+    list_rows: int = DEFAULTS["ops"]["list_rows"]  # rows of one LST (ticket 1250); more are counted, not shown
 
 
 DEFAULT_LIMITS = OpsLimits()
@@ -137,6 +174,17 @@ class ProtectOp:
 
 
 @dataclass
+class ListOp:
+    """``LST [<ids>] [<text>]`` (ticket 1250): read-only block list; ``ids`` empty = the whole frontier; ``note`` free text (ignored)."""
+
+    line_no: int
+    raw: str
+    ids: List[int] = field(default_factory=list)
+    note: Optional[str] = None
+    code: str = field(default="LST", init=False)
+
+
+@dataclass
 class LineError:
     """A rejected line; ``message`` is short, starts with ``line N:`` and says how to fix it."""
 
@@ -166,7 +214,7 @@ class SrcOp:
     code: str = field(default="SRC", init=False)
 
 
-ParsedOp = Union[FoldOp, LoadOp, DropOp, SrcOp, ProtectOp]
+ParsedOp = Union[FoldOp, LoadOp, DropOp, SrcOp, ProtectOp, ListOp]
 Result = Union[ParsedOp, LineError]
 
 
@@ -250,8 +298,10 @@ def _ids(expr, what, limits, allow_lines=False):
                 parts.append("%s %s%s" % (what, item + ": " if item else "", reason))
             else:
                 parts.append("invalid ID %s (%s)" % (item or "''", _shorten(reason)))
+        too_many = any(reason.startswith("more than") for _, reason in exc.errors)
         raise _reject_ex("; ".join(parts) + " - expected B-<id>, lists with ',' and ranges B-a..B-d"
-                         + (", line ranges B-x:<from>-<to> or B-x:<from>-" if allow_lines else "")) from None
+                         + (", line ranges B-x:<from>-<to> or B-x:<from>-" if allow_lines else "")
+                         + (rule_tag("limit") if too_many else "")) from None
 
 
 def _shorten(reason):
@@ -335,7 +385,7 @@ def _parse_line(line_no, raw, line, limits, now):
     if op == "SUM":
         raise _Reject("SUM was removed; fold blocks with FLD: FLD <ids> <stub>")
     if op not in CODES:
-        raise _Reject("unknown op %s (use FLD, LOD, DRP, SRC, PRT); e.g. %s" % (_clip(parts[0], 20), _EXAMPLES["FLD"]))
+        raise _Reject("unknown op %s (use FLD, LOD, DRP, SRC, PRT, LST); e.g. %s" % (_clip(parts[0], 20), _EXAMPLES["FLD"]))
     usage = _USAGE[op]
 
     if op == "SRC":
@@ -376,6 +426,9 @@ def _parse_line(line_no, raw, line, limits, now):
             raise _Reject("SRC query has %d characters, limit %d; use fewer, more specific words" % (len(rest), SRC_MAX_QUERY))
         return SrcOp(line_no, raw, query=rest, here=here, since=since, until=until,
                      since_raw=since_raw, until_raw=until_raw)
+
+    if op == "LST":
+        return _parse_list(line_no, raw, rest, limits)
 
     expr, rest = _take_ids(rest)
     fm = _FIELD_RE.match(expr)
@@ -427,6 +480,28 @@ def _parse_line(line_no, raw, line, limits, now):
     return DropOp(line_no, raw, ids=ids, reason=reason)
 
 
+_LST_ID_START = re.compile(r"[\[\u27e6]?\s*B-[0-9A-Za-z]{2,}(?:[,:.\]\u27e7\s]|$)", re.I)
+
+
+def _parse_list(line_no, raw, rest, limits):
+    """``LST [<ids>] [<text>]`` (ticket 1250). Tolerant: IDs separated by blanks are one list, words that are no ID
+    (``LST all``, ``LST everything``) are the free text, and a later word that does not read as an ID ends the IDs."""
+    exprs = []
+    while rest and _LST_ID_START.match(rest):
+        expr, tail = _take_ids(rest)
+        if exprs:  # a later token: only a good ID joins the list
+            try:
+                _ids(expr, "LST", limits)
+            except _Reject:
+                break
+        exprs.append(expr)
+        rest = tail
+    ids = _ids(",".join(exprs), "LST", limits) if exprs else []
+    if rest:
+        _check_text(rest, "text", limits)
+    return ListOp(line_no, raw, ids=ids, note=rest or None)
+
+
 _ID_LIKE = re.compile(r"B-[0-9A-Z]{2,}(?:[,:]|\.\.|$)")
 
 
@@ -442,15 +517,15 @@ def _reject_ids_as_text(rest, op, usage, limits):
 
 def _check_text(text, what, limits):
     if len(text) > limits.max_text:
-        raise _Reject("%s has %d characters, limit %d (aim for %d); shorten it"
-                      % (what, len(text), limits.max_text, limits.target_text))
+        raise _Reject("%s has %d characters, limit %d (aim for %d); shorten it%s"
+                      % (what, len(text), limits.max_text, limits.target_text, rule_tag("limit")))
 
 
 def _clip(text, n):
     return text if len(text) <= n else text[:n] + "..."
 
 
-_LIST_MARK = re.compile(r"^(?:[-*\u2022>]+|\d+[.)])\s+(?=[A-Za-z]{3,6}:?\s)")
+_LIST_MARK = re.compile(r"^(?:[-*\u2022>]+|\d+[.)])\s+(?=[A-Za-z]{3,6}:?(?:\s|$))")
 
 
 def parse_ops(text, limits=DEFAULT_LIMITS, now=None):
@@ -499,8 +574,8 @@ def parse_ops(text, limits=DEFAULT_LIMITS, now=None):
         count += 1
         if count > limits.max_ops:
             results.append(LineError(line_no, raw, "line %d: too many ops, limit %d per call; "
-                                                   "send this and the following lines in another call"
-                                     % (line_no, limits.max_ops)))
+                                                   "send this and the following lines in another call%s"
+                                     % (line_no, limits.max_ops, rule_tag("limit"))))
             break
         try:
             parsed = _parse_line(line_no, raw, line, limits, now)

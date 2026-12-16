@@ -35,6 +35,7 @@ from agent.context_engine import ContextEngine
 try:
     from . import abstracts, compaction, emergency, message_blocks, notices
     from .context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops, stub_summariser, tool_schema
+    from .ops_parser import rule_list
     from .summariser import LlmSummariser
     from .tree_store import Store, db_path_from_env
 except ImportError:  # loaded by file path without a package (see __init__.py)
@@ -44,6 +45,7 @@ except ImportError:  # loaded by file path without a package (see __init__.py)
     import message_blocks
     import notices
     from context_ops_tool import TOOL_SCHEMA, EngineConfig, run_context_ops, stub_summariser, tool_schema
+    from ops_parser import rule_list
     from summariser import LlmSummariser
     from tree_store import Store, db_path_from_env
 
@@ -82,10 +84,11 @@ def hermes_time_limit():
 
 
 SYSTEM_PROMPT_BLOCK = (
-    "Your context is managed by lynx_blocks: the conversation is split into blocks (B-...). The tool context_ops is "
-    "always available in your tool list: call it by name like read_file, never through tool_search or tool_call. "
-    "Ops: FLD folds blocks into a stub you write, LOD reloads a folded block, DRP drops blocks (optional reason), PRT protects permanently (no undo): a block tagged [B-x PRT] stays and cannot be folded or dropped, "
-    "SRC searches all stored blocks, also folded and dropped ones. A message starting with \"Operator request: context cleanup\" is an operator instruction: "
+    "Your context is managed by lynx_blocks: split into blocks (B-...). The tool context_ops is "
+    "always in your tool list: call it by name like read_file, never through tool_search or tool_call. "
+    "Ops: FLD folds blocks into a stub you write, LOD reloads, DRP drops, PRT protects for good (tag [B-x PRT]), "
+    "LST lists blocks, SRC searches all stored blocks. A line is rejected (the reply names the rule) for: "
+    + rule_list("sys") + ". A message starting with \"Operator request: context cleanup\" is an operator instruction: "
     "follow it right away.")
 
 

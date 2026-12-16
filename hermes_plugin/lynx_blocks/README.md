@@ -6,6 +6,10 @@ Persistent, traceable context trees for long-running Hermes agent sessions. The 
 
 - Renders each request from the frontier of an append-only tree of knowledge blocks (leaves = original messages; inner nodes = fold stubs and fold nodes).
 - `context_ops` DSL: `FLD` (fold into a stub), `LOD` (load back, whole blocks or line ranges), `DRP <ids> [<text>]` (drop from context, keep loadable; ticket 1220: every op line has the shape `CODE <ids> [fields] [<text>]`, so DRP takes its optional reason as bare free text to the end of the line, like the stub of `FLD`, up to 1500 characters; the older `reason=<text>` is an accepted alias; the text is stored as `user_reason` in the parsed op data and the raw command, never replaces the machine result/rejection reason and does not influence validation; rejection suggestions keep the bare text; `u=` was removed and a line with `u=` is rejected with `DRP no longer takes u=; write DRP <ids> <text>`; old rows with `u` or `authorised_by` edges still render, and their blocks stay readable and loadable; `LOD` and `PRT` also accept an optional trailing note, kept in `ops.raw` only; a block ID in the text position, valid or mistyped, is rejected, `B-tree` is text), `PRT` (alias `PROTECT`: permanent protection, see below), `SRC` (FTS5 full-text search over all blocks).
+- **Block list `LST` (ticket 1250, alias `LIST`)**: `LST [<ids>] [<text>]` lists blocks, read only, logged in `ops` like `SRC`, no frontier change. Without IDs the whole context in context order; with IDs or a range exactly those blocks (ranges resolve like `FLD`; a block that is not in the context is listed with a note, an unknown ID is skipped with a note, not rejected). One row per block: `B-x  kind  role  size  [PRT | protected: <rule>]  first line (about 80 characters)`; `PRT` for permanent protection, `protected: <rule>` for the transient rules. The row cap is `ops.list_rows` (default 100); the result says how many rows were left out and how to narrow it. IDs separated by blanks are read as a list, words that are no ID are the free text. Row format: `search.block_row` (same columns as the dashboard child list).
+- **Resolved ranges (ticket 1250):** a result line of `FLD`, `DRP`, `LOD`, `PRT`, `LST` that holds a range says what it hit, also when the line is rejected: `line 2 FLD applied: B-a..B-b = 14 blocks (B-a, B-c, ... B-b)`; above 12 blocks the first 3 and last 3 plus the count.
+- **Stub warning (ticket 1250, only a warning):** `FLD` with a stub shorter than 1 percent of the folded size, folded size above 20000 characters, adds `stub is 40 chars for 12977 chars folded; LOD B-x brings the detail back` to its result line. Never a rejection.
+- **Protection summary (ticket 1250):** the cleanup notice (request-only, end of the request) has the line `protected now: current and last 2 user messages, newest 3 tool pairs, the running context_ops call, 4 PRT`. Transient protection gets no tag per block (it changes every turn and would break the prompt cache); only `PRT` blocks carry the tag. Tags of other blocks are unchanged.
 - Storage: SQLite for IDs, metadata, edges and the op log; read-only Markdown files per block; typo-safe block IDs (Crockford Base32 + Luhn mod 32).
 - Fill-level machinery: cleanup request at ≥ 50 % fill (turn start via `pre_llm_call`, or a trailing request-only message in a tool loop), emergency fold at > 90 % back to a 50 % target, in-loop folds inside `select_context`.
 - Background LLM abstracts of large leaves, used as headlines and fold text; deterministic rendering keeps the prompt cache stable.
@@ -44,6 +48,24 @@ Plugin command `/blocks` (separate from Hermes' built-in `/context`); it works o
 See docs/paper/lynx_blocks.tex (repo root) for the method, implementation and achievements. Numbers from live runs are in the paper, not repeated here.
 
 License: MIT, see LICENSE at the repository root.
+
+## Rejection rules (ticket 1250)
+
+The rules under which an op line is rejected are written in the text the model reads from the start: the system prompt block (`engine.SYSTEM_PROMPT_BLOCK`, shortest form), the `context_ops` tool description (`tool_description`, every rule with its default numbers) and the skill `context-cleanup`. Both texts are built from one table, `ops_parser.RULES`; every rejection of such a kind ends with `(rule: <name>)`, so the reply names the rule that is in the list. A test (`tests/test_lst_1250.py`) produces every reason the code has, checks that it carries a rule of the table, and that system block, tool description, this README and the skill name every rule. A line is all or nothing: one rejected line changes nothing, the other lines of the call still run; one protected block in a list rejects the whole line (fold unprotected blocks separately or use `LST` first).
+
+| Rule | Rejected because | Code |
+|------|------------------|------|
+| `system` | the system prompt is never changed | `message_blocks.protected_blocks` |
+| `user` | the current and the last N real user messages (default `protect_users` 2) are protected; fold them in a later turn | `message_blocks.protected_blocks` |
+| `recent` | the newest K tool pairs (default `protect_pairs` 3) of the running turn are protected; fold them after more tool calls or in a later turn | `message_blocks.protected_blocks` |
+| `running` | the `context_ops` call being executed is always protected | `message_blocks.protected_blocks` |
+| `PRT` | permanently protected blocks (tag `[B-x PRT]`) can never be folded or dropped | `tree_ops.PERMANENT_REASON` |
+| `pair` | a tool call and its result are handled together (both IDs or neither; with `id_style` `tools_only` the partner is added automatically unless it is protected) | `tree_ops._Call.check_removable` |
+| `context` | only blocks in the current context can be folded or dropped (a folded or dropped block needs `LOD` first); unknown IDs; both ends of a range must be in the context, the first before the last | `tree_ops._Call.resolve` |
+| `limit` | more than `ops.max_ids` (200) IDs in a list or resolved range, more than `ops.max_ops` (50) ops per call, a stub or text longer than `ops.max_text` (1500; the model is told 500) | `ops_parser`, `tree_ops._Call.resolve` |
+| `load` | `LOD` above the room before the cleanup line, or nothing to load | `tree_ops._Call.load` |
+
+Syntax errors (unknown op, missing IDs or stub, bad ID) carry the usage and an example line instead of a rule. Parsing of model input stays tolerant (ticket 1240); `LST` adds no new error for input whose intent is clear.
 
 ## Permanent protection (`PRT`)
 

@@ -58,8 +58,13 @@ def big(session, n=8):
 def test_schema_is_short_and_names_the_codes():
     desc = TOOL_SCHEMA["description"]
     assert TOOL_SCHEMA["name"] == "context_ops" and TOOL_SCHEMA["parameters"]["required"] == ["ops"]
-    assert len(desc) < 1800  # was 1450; SRC and the DRP hint (ticket 1110) added about 250, PRT (ticket 1180) about 100
-    for word in ("B-x:<from>-<to>", "replace=", "cleanup line", "FLD", "LOD", "DRP", "..", "optional", "Protection"):
+    # was 1450; SRC and the DRP hint (ticket 1110) added about 250, PRT (ticket 1180) about 100. Ticket 1250: LST, the rejection
+    # rules and the stub guidance added about 120 (prefix 1775 -> 1895); the default style tools_only was never measured
+    # (1960 -> 2080), so all three styles are checked now.
+    from context_ops_tool import tool_description
+    for style in ("prefix", "suffix", "tools_only"):
+        assert len(tool_description(style)) < 2100, style
+    for word in ("B-x:<from>-<to>", "replace=", "cleanup line", "FLD", "LOD", "DRP", "..", "optional", "Rejection rules", "LST"):
         assert word in desc
 
 

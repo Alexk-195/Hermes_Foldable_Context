@@ -41,7 +41,7 @@ log = logging.getLogger("lynx_blocks.viewer")
 HOST = "127.0.0.1"  # default bind address; ``viewer.host`` overrides it ("0.0.0.0" = all addresses: the owner's choice, no authentication)
 OPS_LIMIT = 20
 ROLE_CLASSES = ("user", "assistant", "tool")  # fixed whitelist of CSS role classes (ticket 1190); anything else is neutral
-OP_CLASSES = ("FLD", "LOD", "DRP", "PRT", "SRC", "ERR")  # fixed whitelist of CSS op classes; legacy/unknown codes are neutral
+OP_CLASSES = ("FLD", "LOD", "DRP", "PRT", "SRC", "LST", "ERR")  # fixed whitelist of CSS op classes; legacy/unknown codes are neutral
 _STATE_KEY = "_lynx_blocks_viewer_state"
 
 PAGE = """<!doctype html>
@@ -64,6 +64,7 @@ h2{font-size:13px;margin:0 0 4px}
 .row.op-DRP{background:#ffe6d6}
 .row.op-PRT{background:#e6f4d9}
 .row.op-SRC{background:#e1f0fa}
+.row.op-LST{background:#e1f0fa}
 .row.op-ERR{background:#fde0e8}
 .row.rejected{border-left:6px solid #b00020;background-image:repeating-linear-gradient(135deg,rgba(176,0,32,.10) 0 6px,transparent 6px 12px)}
 .row.sel{background:#9cc3f0;outline:3px solid #0b3d91;outline-offset:-3px;background-image:none}
@@ -92,7 +93,7 @@ function select(row, text) {
   selected = row; row.classList.add("sel");
   document.getElementById("detail").textContent = text;
 }
-var ROLES = ["user", "assistant", "tool"], OPCODES = ["FLD", "LOD", "DRP", "PRT", "SRC", "ERR"];
+var ROLES = ["user", "assistant", "tool"], OPCODES = ["FLD", "LOD", "DRP", "PRT", "SRC", "LST", "ERR"];
 function opText(o) {
   var lines = ["op " + o.op_id + "  " + o.code + "  " + o.result, "session: " + o.session, "author: " + o.author, "turn: " + o.turn,
     "time: " + o.time_text, "fill: " + o.fill_before + " -> " + o.fill_after, "", "raw:", o.raw, ""];

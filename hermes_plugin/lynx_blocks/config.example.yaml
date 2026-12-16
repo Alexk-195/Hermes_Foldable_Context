@@ -48,3 +48,4 @@ ops: # context_ops parser limits
   max_ids: 200 # IDs or ranges accepted per field
   target_text: 500 # recommended stub/focus length in characters
   max_text: 1500 # hard stub/focus limit in characters
+  list_rows: 100 # rows of one LST (block list) result; more are counted, not shown

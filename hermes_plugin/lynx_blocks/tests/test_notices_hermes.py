@@ -307,7 +307,7 @@ def test_notice_size_is_remembered_in_the_usage_row(wired):
 
 def test_system_prompt_block_is_short_stable_and_names_the_notice_wording():
     from engine import SYSTEM_PROMPT_BLOCK
-    assert len(SYSTEM_PROMPT_BLOCK) <= 600
+    assert len(SYSTEM_PROMPT_BLOCK) <= 680  # was 600 (599); ticket 1250 added LST and the rejection rules (664)
     assert make().system_prompt_block() == SYSTEM_PROMPT_BLOCK
     assert notices_mod.NOTICE_PREFIX in SYSTEM_PROMPT_BLOCK
     for word in ("context_ops", "read_file", "tool_search", "tool_call", "FLD", "LOD", "DRP"):

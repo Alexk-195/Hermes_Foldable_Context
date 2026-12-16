@@ -34,12 +34,12 @@ from typing import List, Optional
 
 try:
     from . import block_id, headlines, search
-    from .ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, ProtectOp, SrcOp
+    from .ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, ListOp, LoadOp, ProtectOp, SrcOp, rule_tag
 except ImportError:  # loaded as top-level modules (tests, loading by file path)
     import block_id
     import headlines
     import search
-    from ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, LoadOp, ProtectOp, SrcOp
+    from ops_parser import DEFAULT_LIMITS, DropOp, FoldOp, LineError, ListOp, LoadOp, ProtectOp, SrcOp, rule_tag
 
 
 @dataclass
@@ -59,13 +59,35 @@ class OpResult:
     fill_after: int = 0
     loaded_chars: Optional[dict] = None  # applied LOD: per source block and total (also in ops.parsed)
     loaded_text: str = ""  # applied LOD: short size phrase for the result line
+    resolved: str = ""  # ticket 1250: what the ranges of the line hit, ``B-a..B-d = 14 blocks (B-a, ... B-d)``; also for rejected lines
 
 
+STUB_WARN_FOLDED = 20000  # ticket 1250: FLD warns when the stub is under 1 percent of the folded size and that size is above this
 PERMANENT_REASON = "permanently protected (PRT); it cannot be folded or dropped"
 
 
+RANGE_LIST_LIMIT = 12  # a resolved range is listed in full up to this many blocks, above it the first 3 and last 3
+
+
 class _Reject(Exception):
-    """An op is invalid; the message is the reason."""
+    """An op is invalid; the message is the reason. ``rule`` (a key of ``ops_parser.RULES``, ticket 1250) is appended as
+    ``(rule: <name>)`` so that the rejection names the rule the model was told."""
+
+    def __init__(self, message, rule=None):
+        super().__init__(message + (rule_tag(rule) if rule else ""))
+
+
+_RULE_MARKS = (  # reason text of message_blocks.protected_blocks / PERMANENT_REASON -> rule (ticket 1250; a test covers every reason)
+    ("system prompt", "system"), ("real user message", "user"), ("tool pairs", "recent"),
+    ("in progress", "running"), ("(PRT)", "PRT"))
+
+
+def rule_of(reason):
+    """The rule (key of ``ops_parser.RULES``) behind a protection reason text, or None for an unknown reason."""
+    for mark, rule in _RULE_MARKS:
+        if mark in reason:
+            return rule
+    return None
 
 
 def _name(bid):
@@ -77,11 +99,11 @@ def _names(ids):
 
 
 def format_results(results):
-    """One line per op: ``line N CODE applied`` / ``line N CODE rejected: reason``; an applied LOD also states the
-    loaded size."""
+    """One line per op: ``line N CODE applied`` / ``line N CODE rejected: reason``; the blocks a range hit come first
+    (ticket 1250), an applied LOD also states the loaded size."""
     lines = []
     for r in results:
-        extra = [part for part in (r.loaded_text, r.reason) if part]
+        extra = [part for part in (r.resolved, r.loaded_text, r.reason) if part]
         lines.append("line %d %s %s%s" % (r.line_no, r.code, r.status, ": " + "; ".join(extra) if extra else ""))
     return "\n".join(lines)
 
@@ -134,6 +156,8 @@ class _Call:
         self.loaded_to_frontier = loaded_to_frontier
         self.complete_pairs = complete_pairs
         self.search_cfg = {"max_hits": 10, "summary_chars": 300}  # set by apply_ops
+        self.list_rows = DEFAULT_LIMITS.list_rows  # set by apply_ops
+        self.ranges = []  # ticket 1250: (label, blocks) of every range resolved by the current op
         self.src_pending = 0
 
     def take(self, kind):
@@ -142,7 +166,17 @@ class _Call:
 
     # ---------------------------------------------------------------- shared checks
 
-    def resolve(self, items, on_frontier, what, skipped=None):
+    def resolved_text(self):
+        """Ticket 1250: what the ranges of the current op hit, ``B-a..B-d = 14 blocks (B-a, B-c, ... B-d)``; ``""`` without ranges.
+        Above ``RANGE_LIST_LIMIT`` blocks only the first 3 and last 3 are named."""
+        parts = []
+        for label, blocks in self.ranges:
+            names = [_name(b) for b in blocks]
+            shown = ", ".join(names) if len(names) <= RANGE_LIST_LIMIT else "%s, ... %s" % (", ".join(names[:3]), ", ".join(names[-3:]))
+            parts.append("%s = %d block%s (%s)" % (label, len(names), "" if len(names) == 1 else "s", shown))
+        return "; ".join(parts)
+
+    def resolve(self, items, on_frontier, what, skipped=None, cap=True):
         """Resolve ID items (ints and IdRange) to block numbers. Ranges are resolved in frontier order.
 
         ``on_frontier``: plain IDs must be in the context too (FLD/DRP) or only exist (LOD).
@@ -168,7 +202,9 @@ class _Call:
                     errors.append("range %s: %s comes before %s in the context"
                                   % (block_id.format_item(it), _name(it.end), _name(it.start)))
                 else:
-                    for b in self.frontier[ends[0][1]:ends[1][1] + 1]:
+                    span = self.frontier[ends[0][1]:ends[1][1] + 1]
+                    self.ranges.append((block_id.format_item(it), span))
+                    for b in span:
                         add(b)
             else:
                 if self.store.info(it) is None:
@@ -178,11 +214,11 @@ class _Call:
                 else:
                     add(it)
         if errors and skipped is None:
-            raise _Reject("; ".join(errors))
+            raise _Reject("; ".join(errors), "context")
         if errors:
             skipped.extend(errors)
-        if len(out) > self.max_ids:
-            raise _Reject("%s resolves to %d blocks, limit %d" % (what, len(out), self.max_ids))
+        if cap and len(out) > self.max_ids:
+            raise _Reject("%s resolves to %d blocks, limit %d" % (what, len(out), self.max_ids), "limit")
         if on_frontier:
             out.sort(key=pos.__getitem__)
         return out
@@ -281,10 +317,13 @@ class _Call:
         if len(items) == 1:
             spans = [max(spans, key=lambda sp: sp[1] - sp[0])]
         new = [self.frontier[a] if a == b else block_id.IdRange(self.frontier[a], self.frontier[b]) for a, b in spans]
+        seen = list(self.ranges)  # the check must not add to the ranges the result reports
         try:  # the suggestion must pass the same checks as the next op will
             self.check_removable(self.resolve(new, True, "suggestion"), "suggestion")
         except _Reject:
             return "", ""
+        finally:
+            self.ranges = seen
         return ",".join(block_id.format_item(i) for i in new), ""
 
     def hint(self, items, verb, build):
@@ -348,14 +387,14 @@ class _Call:
             if reason:
                 grouped.setdefault(reason, []).append(block)
         if grouped:
-            raise _Reject("\n".join("%s: %s" % (_names(blocks), reason)
+            raise _Reject("\n".join("%s: %s%s" % (_names(blocks), reason, rule_tag(rule_of(reason)) if rule_of(reason) else "")
                                     for reason, blocks in grouped.items()))
         chosen, on = set(ids), set(self.frontier)
         for b in ids:
             missing = sorted(m for m in self.store.pair_group(b) if m in on and m not in chosen)
             if missing:
                 raise _Reject("%s: tool call and result must be handled together, %s missing in %s"
-                              % (_name(b), _names(missing), what))
+                              % (_name(b), _names(missing), what), "pair")
         return list(ids)
 
     def replace_in_frontier(self, removed, new_block):
@@ -400,7 +439,11 @@ class _Call:
             self.tx.add_edge(new, b, "fold", i, op_id)
             self.tx.set_state(b, "folded", new, op_id)
         self.replace_in_frontier(ids, new)
-        return new, None, ""
+        folded = sum(self.store.info(b)["size"] for b in ids)
+        warning = ""
+        if folded > STUB_WARN_FOLDED and len(op.text) * 100 < folded:  # ticket 1250: a warning only, never a rejection
+            warning = "stub is %d chars for %d chars folded; LOD %s brings the detail back" % (len(op.text), folded, _name(new))
+        return new, None, warning
 
     def protect(self, op, op_id):
         """PRT (ticket 1180): permanent, non-destructive protection of frontier blocks; all-or-nothing per line."""
@@ -430,6 +473,39 @@ class _Call:
         self.replace_in_frontier(ids, None)
         names = _names(ids)
         return None, None, "dropped %s (loadable by ID, findable with SRC)" % (names if len(ids) <= 12 else "%d blocks" % len(ids))
+
+    def list_blocks(self, op, op_id):
+        """LST (ticket 1250): read only. Without IDs the whole context in context order; with IDs exactly those blocks (a range
+        as FLD resolves it, in context order). Blocks that are not in the context are listed too, marked, after the ones
+        that are; unknown IDs are skipped with a note. At most ``list_rows`` rows."""
+        skipped = []
+        if op.ids:
+            pos = {b: i for i, b in enumerate(self.frontier)}
+            found = self.resolve(op.ids, False, "LST", skipped, cap=False)
+            found = sorted((b for b in found if b in pos), key=pos.__getitem__) + [b for b in found if b not in pos]
+        else:
+            found = list(self.frontier)
+        shown = found[:self.list_rows]
+        rows = []
+        for b in shown:
+            reason = self.protected_reasons.get(b)
+            flag = ""
+            if reason:
+                rule = rule_of(reason)
+                flag = "PRT" if reason == PERMANENT_REASON else "protected: %s" % (rule or "protected")
+            note = "" if b in self.frontier else self.not_in_context(b)
+            rows.append(search.block_row(self.store, b, flag, note))
+        head = "LST: %d block%s in context order" % (len(found), "" if len(found) == 1 else "s")
+        if len(found) > len(shown):
+            head = "LST: %d of %d blocks in context order" % (len(shown), len(found))
+        text = "\n".join([head] + rows)
+        if len(found) > len(shown):
+            text += "\n... %d more not shown (row cap %d); narrow it with a range, e.g. LST %s..%s" % (
+                len(found) - len(shown), self.list_rows, _name(found[len(shown)]), _name(found[-1]))
+        reason = ("listed %d of %d blocks" % (len(shown), len(found))) if len(found) > len(shown) else "listed %d" % len(found)
+        if skipped:
+            reason += "; skipped: " + "; ".join(skipped)
+        return None, text, reason
 
     # ---------------------------------------------------------------- LOD
 
@@ -519,13 +595,13 @@ class _Call:
                              % (label, ", ".join(holders), ",".join("%d-%d" % m for m in missing)))
             segments += [(b, f, l, total, (f, l) == (1, total)) for f, l in missing]
         if not segments:
-            raise _Reject("nothing to load; " + "; ".join(skipped + notes))
+            raise _Reject("nothing to load; " + "; ".join(skipped + notes), "load")
         parts = [self.store.render_block(b, "LOD ") if whole or self.store.info(b)["kind"] in ("fold", "summary")
                  else self.store.render_lines(b, f, l) for b, f, l, _, whole in segments]
         text = "\n\n".join(parts)
         total_chars = len(text)
         if self.room_chars is not None and self.loaded_total + total_chars > self.room_chars:
-            raise _Reject(self.too_large(segments, parts, total_chars))
+            raise _Reject(self.too_large(segments, parts, total_chars), "load")
         new = self.tx.new_block(self.take("loaded"), text, op_id)
         for i, (b, f, l, total, whole) in enumerate(segments):
             self.tx.add_edge(new, b, "loaded_from", i, op_id, None if whole else (f, l, total))
@@ -642,7 +718,7 @@ def _parsed(op):
 def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=(), is_real_user=None,
               max_ids=DEFAULT_LIMITS.max_ids,
               room_chars=None, loaded_to_frontier=True, complete_pairs=False, chars_per_token=4,
-              search_max_hits=10, search_summary_chars=300, index_budget=3.0, now=None):
+              search_max_hits=10, search_summary_chars=300, index_budget=3.0, now=None, list_rows=DEFAULT_LIMITS.list_rows):
     """Apply parsed ops (output of ``ops_parser.parse_ops``, :class:`LineError` entries included) in order, in one
     transaction; returns one :class:`OpResult` per entry. Every entry is logged in ``ops``.
 
@@ -676,6 +752,7 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
                      chars_per_token, now=now)
         call.search_cfg = {"max_hits": search_max_hits, "summary_chars": search_summary_chars}
         call.src_pending = src_pending
+        call.list_rows = list_rows
         fill = store._fill(call.frontier)
         for op in ops:
             op_id = tx.next_op_id()
@@ -687,19 +764,21 @@ def apply_ops(store, session, ops, *, author="main_llm", turn=None, protected=()
                 parsed = _parsed(op)
                 res = OpResult(op.line_no, op.raw, op.code, "applied")
                 call.last_loaded = None
+                call.ranges = []
                 handler = {"FLD": call.fold, "LOD": call.load, "DRP": call.drop,
-                           "PRT": call.protect, "SRC": call.search}[op.code]
+                           "PRT": call.protect, "SRC": call.search, "LST": call.list_blocks}[op.code]
                 try:
                     res.new_block, res.content, res.reason = handler(op, op_id)
                     if call.last_loaded is not None:
                         res.loaded_chars = call.last_loaded["parsed"]
                         res.loaded_text = call.last_loaded["text"]
                         parsed["loaded_chars"] = res.loaded_chars
-                    if op.code not in ("SRC", "PRT"):  # SRC and PRT leave the frontier alone: no new snapshot
+                    if op.code not in ("SRC", "PRT", "LST"):  # SRC, LST and PRT leave the frontier alone: no new snapshot
                         tx.set_frontier(session, op_id, call.frontier)
                         fill = store._fill(call.frontier)
                 except _Reject as exc:
                     res.status, res.reason = "rejected", str(exc)
+                res.resolved = call.resolved_text()
             res.op_id, res.fill_before, res.fill_after = op_id, before, fill
             tx.add_op(op_id, session, turn, res.code, op.raw, parsed, author, res.status, res.reason, before, fill)
             results.append(res)

@@ -56,13 +56,13 @@ Optional: when a stub is shorter than 1 percent of the folded size and the folde
 one line warning ("stub is 40 chars for 12977 chars folded; LOD B-x brings the detail back"). Only a warning, never a rejection.
 
 ## Acceptance Criteria
-- [ ] `LST` works with and without ids, in context order, with protection flags and a row cap; read only; tested (frontier, range, cap, protected, folded, tolerant spellings).
-- [ ] Op results of lines with ranges name the resolved blocks (short form above a limit); rejected lines name the blocking blocks and the rule.
-- [ ] Cleanup notice has the protection summary line; no change to the rendered block tags of unprotected or transiently protected blocks (cache prefix unchanged, test).
-- [ ] The rejection rules are in the system prompt block and the tool description (shortest form), fully in skill and README; the consistency test passes.
-- [ ] Stub guidance is in tool description and skill; optional warning implemented or deliberately skipped (say which in the result).
-- [ ] Tool schema length test and system block length limit pass; full plugin suite green with Hermes on PYTHONPATH.
-- [ ] Dashboard, models and gateway restarted after the change is not part of this ticket; the owner does it.
+- [x] `LST` works with and without ids, in context order, with protection flags and a row cap; read only; tested (frontier, range, cap, protected, folded, tolerant spellings).
+- [x] Op results of lines with ranges name the resolved blocks (short form above a limit); rejected lines name the blocking blocks and the rule.
+- [x] Cleanup notice has the protection summary line; no change to the rendered block tags of unprotected or transiently protected blocks (cache prefix unchanged, test).
+- [x] The rejection rules are in the system prompt block and the tool description (shortest form), fully in skill and README; the consistency test passes.
+- [x] Stub guidance is in tool description and skill; optional warning implemented or deliberately skipped (say which in the result).
+- [x] Tool schema length test and system block length limit pass; full plugin suite green with Hermes on PYTHONPATH.
+- [x] Dashboard, models and gateway restarted after the change is not part of this ticket; the owner does it (not done by me).
 
 ## Notes
 - Related code: `ops_parser.py` (grammar), `tree_ops.py` (ops, `_Reject`, results, `hint`), `search.py` (SRC row format), `notices.py`
