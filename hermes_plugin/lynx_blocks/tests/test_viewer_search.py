@@ -340,3 +340,35 @@ def test_page_has_search_view_without_timers_or_html_injection():
         assert needle in page
     assert "innerHTML" not in page and "setInterval" not in page and "setTimeout" not in page
     assert "oninput" not in page and "onkeyup" not in page and "onchange" not in page
+
+
+# ---------------------------------------------------------------- children of a fold in the block detail
+
+def test_fold_detail_lists_its_children_and_each_child_names_its_parent(lynx_blocks_db):
+    st = Store(str(lynx_blocks_db))
+    ids = reg(st, "F", ["first message of the folded stretch\nsecond line", "second message", "third message", "kept"], tag="f")
+    apply_ops(st, "F", parse_ops("FLD %s,%s,%s the stretch in one stub" % (E(ids[0]), E(ids[1]), E(ids[2]))), now=NOW)
+    fold = next(b for b in st.frontier("F") if st.info(b)["kind"] == "fold")
+    st.close()
+    text = viewer.block_detail(str(lynx_blocks_db), E(fold))["text"]
+    assert "children: 3 blocks replaced by this fold" in text
+    lines = text.splitlines()
+    child_lines = [ln for ln in lines if ln.startswith("  ") and "leaf/" in ln]
+    assert [ln.split()[0] for ln in child_lines] == [E(ids[0]), E(ids[1]), E(ids[2])]  # in fold order
+    assert "first message of the folded stretch" in child_lines[0] and "second line" not in child_lines[0]  # first line only
+    assert "leaf/folded" in child_lines[0]
+    leaf = viewer.block_detail(str(lynx_blocks_db), E(ids[0]))["text"]
+    assert "folded into: %s" % E(fold) in leaf and "children:" not in leaf
+    assert "children:" not in viewer.block_detail(str(lynx_blocks_db), E(ids[3]))["text"]  # a plain leaf has neither
+
+
+def test_long_child_list_is_capped_and_counts_the_rest(lynx_blocks_db, monkeypatch):
+    st = Store(str(lynx_blocks_db))
+    ids = reg(st, "G", ["m%d" % i for i in range(6)], tag="g")
+    apply_ops(st, "G", parse_ops("FLD %s,%s,%s,%s,%s stub" % tuple(E(i) for i in ids[:5])), now=NOW)
+    fold = next(b for b in st.frontier("G") if st.info(b)["kind"] == "fold")
+    st.close()
+    monkeypatch.setattr(viewer, "CHILD_LIST_LIMIT", 2)
+    text = viewer.block_detail(str(lynx_blocks_db), E(fold))["text"]
+    assert "children: 5 blocks" in text and "and 3 more" in text
+    assert len([ln for ln in text.splitlines() if "leaf/folded" in ln]) == 2

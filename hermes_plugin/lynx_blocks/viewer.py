@@ -380,6 +380,43 @@ def _lookup_id(db_path, text, session):
         store.conn.close()
 
 
+CHILD_LIST_LIMIT = 200  # rows of the child list in the block detail; the rest is counted
+CHILD_LINE_CHARS = 90
+
+
+def _first_line(text, limit=CHILD_LINE_CHARS):
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line:
+            return line if len(line) <= limit else line[:limit - 1] + "\u2026"
+    return ""
+
+
+def _child_lines(store, number, kind):
+    """Lines enumerating the blocks a fold or summary replaced (``fold``/``summary`` edges, in order) and, for a block that
+    was folded, its parent. Read-only; empty for other blocks."""
+    lines = []
+    if kind in ("fold", "summary"):
+        children = store.targets(number, "fold") + store.targets(number, "summary")
+        lines.append("children: %d block%s replaced by this %s" % (len(children), "" if len(children) == 1 else "s", kind))
+        for child in children[:CHILD_LIST_LIMIT]:
+            ci = store.info(child)
+            name = block_id.encode(child)
+            if ci is None:
+                lines.append("  %s  (no stored content)" % name)
+                continue
+            lines.append("  %s  %s/%s%s  %d chars  %s" % (
+                name, ci["kind"], ci["state"], "  " + ci["role"] if ci["role"] else "", ci["size"],
+                _first_line(_read_block(store.blocks_dir, child))))
+        if len(children) > CHILD_LIST_LIMIT:
+            lines.append("  \u2026 and %d more (look them up by ID)" % (len(children) - CHILD_LIST_LIMIT))
+    parents = [r[0] for r in store.conn.execute(
+        "SELECT from_block FROM edges WHERE to_block = ? AND kind IN ('fold', 'summary') ORDER BY id", (number,))]
+    if parents:
+        lines.append("folded into: %s" % ", ".join(block_id.encode(x) for x in parents))
+    return lines
+
+
 def block_detail(db_path, text):
     """Full content and metadata of one stored block (any session, folded or dropped), read-only. ``{"error"}`` or ``{"id", "text"}``."""
     try:
@@ -412,6 +449,7 @@ def block_detail(db_path, text):
                                  else "not in the current context of its session (folded or dropped; LOD %s loads it)" % name),
                 "dropped on user request: %s" % ("yes" if dropped else "no"),
                 "protection: %s" % ("protected permanently (PRT)" if permanent else "not permanently protected")]
+        head += _child_lines(store, number, info["kind"])
         return {"id": name, "text": "\n".join(head) + "\n\n" + body}
     except sqlite3.Error as exc:
         log.warning("dashboard block read failed: %s", exc)
