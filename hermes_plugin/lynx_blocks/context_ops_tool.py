@@ -57,7 +57,7 @@ def tool_description(style="prefix"):
         "DRP <ids> [<text>]  drop what is no longer needed; nothing of it stays in the context, but it stays loadable by ID and findable with SRC. "
         "To keep only a result: write it first (your reply or a FLD stub), then DRP the rest. The text is an optional reason. "
         "FLD keeps a stub; DRP does not.\n"
-        "PRT <ids> [<text>]  protect blocks permanently (alias PROTECT, no undo): they can never be folded or dropped; use sparingly\n"
+        "PRT <ids> [<text>]  protect blocks permanently (no undo; use sparingly). A block tagged [B-x PRT] is permanently protected: it stays and cannot be folded or dropped\n"
         "SRC [s=here] [since=7d] [until=YYYY-MM-DD] <words>  search blocks incl. folded/dropped; time: <when>=YYYY-MM-DD, today, yesterday or <n>h/d/w; a fold carries the fold time; load LOD\n"
         "<ids>: B-a, lists B-a,B-b, ranges B-a..B-d (all blocks between, in context order). "
         "A FLD stub has at most 500 characters; shorter stubs are preferred. "

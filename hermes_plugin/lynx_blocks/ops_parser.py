@@ -60,6 +60,12 @@ _USAGE = {
     "PRT": "PRT <ids> [<text>]",
     "SRC": "SRC [s=here|all] [since=<when>] [until=<when>] <query>",
 }
+_EXAMPLES = {  # ticket 1240: a corrected example line shown with a rejected line
+    "FLD": "FLD B-7K3Q..B-2N8P finished, result not needed",
+    "LOD": "LOD B-7K3Q",
+    "DRP": "DRP B-7K3Q,B-8M2P no longer needed",
+    "PRT": "PRT B-7K3Q",
+}
 _NO_U = "DRP no longer takes u=; write DRP <ids> <text>"  # ticket 1220: the one message for any u= field
 _U_RE = re.compile(r"(?:u|user)\s*=", re.I)
 _REASON_RE = re.compile(r"reason\s*=\s*(.*)\Z", re.I | re.S)  # DRP only (ticket 1190): the remainder of the line
@@ -169,15 +175,51 @@ class _Reject(Exception):
     IDs of a FLD/DRP line were the problem (ticket 1100)."""
 
     ctx = None
+    example = False  # True: parse_ops appends a corrected example line of the op (ticket 1240)
+
+
+def _reject_ex(message):
+    """A _Reject that gets the op's example line appended (the expected shape was not met)."""
+    exc = _Reject(message)
+    exc.example = True
+    return exc
+
+
+_ATOM = (r"(?:[\[\u27e6]\s*)?(B-[0-9A-Za-z]+(?::\d*-\d*)?)(?:\s+PRT\b)?\s*[\]\u27e7]?(?:[ \t]+PRT\b)?")
+_SEP = r"\s*(?:,|\.{2,3}|\u2026)\s*"
+_HEAD = re.compile(_ATOM + "(?:" + _SEP + _ATOM + ")*", re.I)
+_ATOM_RE = re.compile(_ATOM, re.I)
+_SEP_RE = re.compile(_SEP)
+_LEAD_PUNCT = re.compile(r"[:;,.\-\u2013\u2014]+(?=\s)\s*")
 
 
 def _take_ids(s):
     """Split a leading ID expression off ``s``; returns ``(expression, rest)``.
 
-    The expression is one blank-free token, extended over blanks that are harmless around ``,`` and ``..``
-    (``B-a, B-b``, ``B-a .. B-d``).
+    Tolerant (ticket 1240): every ID may be written as ``B-x``, ``[B-x]``, ``[B-x PRT]``, ``⟦B-x PRT⟧``, ``B-x PRT``
+    (any case); a ``PRT`` word right after an ID belongs to the tag, never to the text. The expression is returned in
+    plain form (``B-a,B-b`` / ``B-a..B-d``), blanks around ``,`` and ``..`` are fine, a ``:`` ``;`` ``-`` or ``.`` between
+    the IDs and the text is dropped. Anything else keeps the older blank-free token behaviour so that its errors stay.
     """
     s = s.lstrip()
+    m = _HEAD.match(s)
+    if m and (m.end() >= len(s) or s[m.end() - 1].isspace() or s[m.end()].isspace() or _LEAD_PUNCT.match(s, m.end())):
+        text = m.group()
+        out, pos = [], 0
+        while True:
+            a = _ATOM_RE.match(text, pos)
+            out.append(a.group(1))
+            pos = a.end()
+            sep = _SEP_RE.match(text, pos)
+            if not sep:
+                break
+            out.append("," if "," in sep.group() else "..")
+            pos = sep.end()
+        rest = s[m.end():].lstrip()
+        p = _LEAD_PUNCT.match(rest)
+        if p:
+            rest = rest[p.end():]
+        return "".join(out), rest.strip()
     m = re.match(r"\S+", s)
     if not m:
         return "", ""
@@ -198,7 +240,7 @@ def _take_ids(s):
 def _ids(expr, what, limits, allow_lines=False):
     """Parse an ID expression with block_id.parse_id_list; raise _Reject with a compact message."""
     if not expr:
-        raise _Reject("%s needs block IDs" % what)
+        raise _reject_ex("%s needs block IDs" % what)
     try:
         return block_id.parse_id_items(expr, max_items=limits.max_ids, allow_lines=allow_lines)
     except block_id.BlockIdListError as exc:
@@ -208,8 +250,8 @@ def _ids(expr, what, limits, allow_lines=False):
                 parts.append("%s %s%s" % (what, item + ": " if item else "", reason))
             else:
                 parts.append("invalid ID %s (%s)" % (item or "''", _shorten(reason)))
-        raise _Reject("; ".join(parts) + " - expected B-<id>, lists with ',' and ranges B-a..B-d"
-                      + (", line ranges B-x:<from>-<to> or B-x:<from>-" if allow_lines else "")) from None
+        raise _reject_ex("; ".join(parts) + " - expected B-<id>, lists with ',' and ranges B-a..B-d"
+                         + (", line ranges B-x:<from>-<to> or B-x:<from>-" if allow_lines else "")) from None
 
 
 def _shorten(reason):
@@ -287,13 +329,13 @@ def _resolve_when(value, bound, now):
 def _parse_line(line_no, raw, line, limits, now):
     """Parse one stripped non-empty line into an op; raises _Reject."""
     parts = line.split(None, 1)
-    word = parts[0].upper()
+    word = parts[0].upper().rstrip(":")  # "FLD: B-a stub" is read as "FLD B-a stub" (ticket 1240)
     rest = parts[1].strip() if len(parts) > 1 else ""
     op = ALIASES.get(word, word)
     if op == "SUM":
         raise _Reject("SUM was removed; fold blocks with FLD: FLD <ids> <stub>")
     if op not in CODES:
-        raise _Reject("unknown op %s (use FLD, LOD, DRP, SRC, PRT)" % _clip(parts[0], 20))
+        raise _Reject("unknown op %s (use FLD, LOD, DRP, SRC, PRT); e.g. %s" % (_clip(parts[0], 20), _EXAMPLES["FLD"]))
     usage = _USAGE[op]
 
     if op == "SRC":
@@ -343,7 +385,7 @@ def _parse_line(line_no, raw, line, limits, now):
             raise _Reject(_NO_U)
         if key and key not in _OWN_FIELDS.get(op, set()):
             raise _Reject("%s does not take %s= (usage: %s)" % (op, key, usage))
-        raise _Reject("%s needs block IDs first (usage: %s)" % (op, usage))
+        raise _reject_ex("%s needs block IDs first (usage: %s)" % (op, usage))
     try:
         ids = _ids(expr, op, limits, allow_lines=(op == "LOD"))
     except _Reject as exc:
@@ -356,7 +398,8 @@ def _parse_line(line_no, raw, line, limits, now):
     fields, rest = _take_fields(rest, op, allowed, limits)
     if op == "FLD":
         if not rest:
-            raise _Reject("FLD needs a stub text after the IDs (usage: %s)" % usage)
+            raise _reject_ex("FLD needs a stub text after the IDs (usage: %s)" % usage)
+        _reject_ids_as_text(rest, op, usage, limits)
         _check_text(rest, "stub", limits)
         return FoldOp(line_no, raw, ids=ids, text=rest)
     reason = None
@@ -390,10 +433,10 @@ _ID_LIKE = re.compile(r"B-[0-9A-Z]{2,}(?:[,:]|\.\.|$)")
 def _reject_ids_as_text(rest, op, usage, limits):
     """The text position holds a block ID: most likely IDs separated by blanks instead of commas. Reject instead of
     swallowing the IDs as a note."""
-    first = rest.split(None, 1)[0].rstrip(",.;")
+    first = rest.split(None, 1)[0].rstrip(",.;").lstrip("[\u27e6")
     if not _ID_LIKE.match(first):  # anything shaped like an ID, valid or mistyped; ordinary words ("B-tree") pass
         return
-    raise _Reject("unexpected block ID '%s' after the IDs: separate several IDs with ',' or use a range B-a..B-d "
+    raise _reject_ex("unexpected block ID '%s' after the IDs: separate several IDs with ',' or use a range B-a..B-d "
                   "(usage: %s)" % (_clip(first, 30), usage))
 
 
@@ -405,6 +448,9 @@ def _check_text(text, what, limits):
 
 def _clip(text, n):
     return text if len(text) <= n else text[:n] + "..."
+
+
+_LIST_MARK = re.compile(r"^(?:[-*\u2022>]+|\d+[.)])\s+(?=[A-Za-z]{3,6}:?\s)")
 
 
 def parse_ops(text, limits=DEFAULT_LIMITS, now=None):
@@ -449,6 +495,7 @@ def parse_ops(text, limits=DEFAULT_LIMITS, now=None):
         line = raw.strip()
         if not line or line.startswith("```"):
             continue
+        line = _LIST_MARK.sub("", line, count=1) or line  # "- FLD ...", "1. FLD ..." (ticket 1240)
         count += 1
         if count > limits.max_ops:
             results.append(LineError(line_no, raw, "line %d: too many ops, limit %d per call; "
@@ -464,7 +511,13 @@ def parse_ops(text, limits=DEFAULT_LIMITS, now=None):
             results.append(parsed)
         except _Reject as exc:
             op, expr, rest = exc.ctx or ("", "", "")
-            results.append(LineError(line_no, raw, "line %d: %s" % (line_no, exc), op, expr, rest))
+            msg = "line %d: %s" % (line_no, exc)
+            if exc.example:
+                word = line.split(None, 1)[0].upper().rstrip(":")
+                ex = _EXAMPLES.get(ALIASES.get(word, word))
+                if ex:
+                    msg += "; example: " + ex
+            results.append(LineError(line_no, raw, msg, op, expr, rest))
         except Exception as exc:  # defensive: the parser must never raise
             results.append(LineError(line_no, raw, "line %d: cannot parse (%s)" % (line_no, type(exc).__name__)))
     return results

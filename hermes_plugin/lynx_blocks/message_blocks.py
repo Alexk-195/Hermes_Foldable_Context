@@ -82,7 +82,8 @@ ID_STYLES = ("prefix", "suffix", "tools_only")  # ticket 1023: where the block I
 SUFFIX_OPEN, SUFFIX_CLOSE = "\u27e6", "\u27e7"  # style ``suffix``: ID at the end of a message as a line ``⟦B-x⟧``
 
 # an ID-shaped tag: real or invented (ticket 1023: the model writes the next ID it expects, e.g. [B-ZZ5], with a wrong check character)
-_TAG = r"(?:\[(B-[0-9A-Za-z]{1,8})\]|\u27e6(B-[0-9A-Za-z]{1,8})\u27e7)"
+# ticket 1240: a protected block's tag carries ``PRT`` after the ID (``[B-x PRT]``); stripped like a plain tag
+_TAG = r"(?:\[(B-[0-9A-Za-z]{1,8})(?:[ \t]+(?i:PRT))?\]|\u27e6(B-[0-9A-Za-z]{1,8})(?:[ \t]+(?i:PRT))?\u27e7)"
 _ECHO = re.compile(r"\s*" + _TAG + r"[ \t]*\n?")
 _ECHO_END = re.compile(r"\n?[ \t]*" + _TAG + r"\s*$")
 
@@ -256,7 +257,7 @@ def _strip_echo_blocks(blocks):
     return out
 
 
-def render_leaf(api_msg, bid, style="prefix"):
+def render_leaf(api_msg, bid, style="prefix", protected=False):
     """The request message of a visible leaf: ``api_msg`` with the block ID rendered as ``style`` says (ticket 1023):
 
     * ``prefix`` (default): ``[B-x] `` in front of the text of every message;
@@ -264,7 +265,9 @@ def render_leaf(api_msg, bid, style="prefix"):
     * ``tools_only``: ``[B-x] `` in front of user and tool messages only; assistant messages carry no ID (their tool
       calls are addressed through the result's ID, other assistant text through a range between neighbouring IDs).
 
-    Echoed IDs in an assistant message are stripped first in every style."""
+    Echoed IDs in an assistant message are stripped first in every style. ``protected`` (ticket 1240): the tag reads
+    ``[B-x PRT]`` / ``⟦B-x PRT⟧``; unprotected blocks are rendered exactly as before."""
+    name = block_id.encode(bid) + (" PRT" if protected else "")
     assistant = api_msg.get("role") == "assistant"
     msg = dict(api_msg)
     blocks = msg.get("anthropic_content_blocks")
@@ -276,12 +279,12 @@ def render_leaf(api_msg, bid, style="prefix"):
         if style == "tools_only":
             return msg
     if style == "suffix":
-        tag = "%s%s%s" % (SUFFIX_OPEN, block_id.encode(bid), SUFFIX_CLOSE)
+        tag = "%s%s%s" % (SUFFIX_OPEN, name, SUFFIX_CLOSE)
         msg["content"] = suffix_content(msg.get("content"), tag)
         if has_blocks:
             msg["anthropic_content_blocks"] = _suffix_anthropic_blocks(msg["anthropic_content_blocks"], tag)
         return msg
-    prefix = "[%s]" % block_id.encode(bid)
+    prefix = "[%s]" % name
     msg["content"] = prefix_content(msg.get("content"), prefix)
     if has_blocks:
         msg["anthropic_content_blocks"] = _prefix_anthropic_blocks(msg["anthropic_content_blocks"], prefix)
@@ -357,7 +360,7 @@ def build_request(store, session, api_messages, conv_messages, *, known=None, tu
     out = []
     for node in nodes:
         api_msg = api_by_block.get(node.block_id)
-        out.append(render_leaf(api_msg, node.block_id, id_style) if api_msg is not None and node.kind == "leaf"
+        out.append(render_leaf(api_msg, node.block_id, id_style, node.protected) if api_msg is not None and node.kind == "leaf"
                    else render_node(node))
     out.extend(api_messages[offset + first_unstamped:])  # rows not persisted yet, unchanged
     return list(api_messages[:offset]) + heal_tool_pairs(out)

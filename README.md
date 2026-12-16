@@ -23,7 +23,7 @@ HFC takes the opposite approach: the model edits its own context. The context se
 - `FLD <ids> <stub>` — fold blocks into a short stub (at most 500 chars; shorter is preferred)
 - `LOD <ids>` — load folded content back (whole blocks or line ranges)
 - `DRP <ids> [<reason>]` — drop blocks from the context; nothing is erased, dropped blocks stay loadable
-- `PRT <ids> [<note>]` — protect blocks permanently: they can never be folded or dropped (no undo)
+- `PRT <ids> [<note>]` — protect blocks permanently: they can never be folded or dropped (no undo); the model sees them as `[B-x PRT]`
 - `SRC <query>` — full-text search (SQLite FTS5) over all blocks, with optional time range
 
 Every op line has one shape: `CODE <ids> [fields] [<text>]`. The text is the stub of `FLD` (required), the reason of `DRP`, a note on `LOD` and `PRT`.

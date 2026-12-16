@@ -205,6 +205,7 @@ class Rendered:
     kind: str
     role: Optional[str]
     text: str
+    protected: bool = False  # ticket 1240: permanently protected (PRT); the tag in ``text`` reads ``[B-x PRT]``
 
 
 def db_path_from_env():
@@ -731,17 +732,20 @@ class Store:
 
     # ------------------------------------------------------------------ rendering
 
-    def render_block(self, bid, label=""):
-        """Deterministic text of one node. ``label`` (e.g. ``"LOD "``) goes in front of the ID in the brackets.
+    def render_block(self, bid, label="", protected=False):
+        """Deterministic text of one node. ``label`` (e.g. ``"LOD "``) goes in front of the ID in the brackets;
+        ``protected`` (ticket 1240) writes ``PRT`` after the ID (``[B-x PRT] ...``, ``[B-n PRT = FLD B-a..B-d] ...``).
 
         * leaf, loaded: ``[B-x] content``
         * fold: ``[B-n = FLD B-a..B-d] stub`` (sources from the ``fold`` edges)
         * summary: ``[B-n] text [sources: B-c, B-d]`` (sources from the ``summary`` edges)
         """
-        key = (bid, label)
+        key = (bid, label, bool(protected))
         if key not in self._rendered:
             kind = self.conn.execute("SELECT kind FROM blocks WHERE id = ?", (bid,)).fetchone()[0]
             name, text = block_id.encode(bid), self.content(bid)
+            if protected:
+                name += " PRT"
             if kind == "fold":
                 out = "[%s%s = FLD %s] %s" % (label, name, span(self.targets(bid, "fold")), text)
             elif kind == "summary":  # legacy SUM node (before ticket 1140)
@@ -755,16 +759,18 @@ class Store:
     def render(self, session, op_id=None):
         """The context: the frontier (current, or as of ``op_id``) as a list of :class:`Rendered`."""
         ids = self._frontier_ids(session, op_id)
+        prot = self.protected_ids(session)  # one query per request (ticket 1240)
         meta = {}
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
             for r in self.conn.execute("SELECT id, kind, role FROM blocks WHERE id IN (%s)"
                                        % ",".join("?" * len(chunk)), chunk):
                 meta[r["id"]] = r
-        return [Rendered(b, meta[b]["kind"], meta[b]["role"], self.render_block(b)) for b in ids]
+        return [Rendered(b, meta[b]["kind"], meta[b]["role"], self.render_block(b, protected=b in prot), b in prot)
+                for b in ids]
 
     def _fill(self, ids):
-        return sum(len(self.render_block(b)) for b in ids)
+        return sum(len(self.render_block(b)) for b in ids)  # unprotected form: 4 characters per PRT block less, an estimate
 
     def fill_chars(self, session, op_id=None):
         """Size of the rendered frontier in characters (the caller estimates tokens)."""

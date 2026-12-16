@@ -82,10 +82,10 @@ def hermes_time_limit():
 
 
 SYSTEM_PROMPT_BLOCK = (
-    "Your context is managed by lynx_blocks: the conversation is split into blocks with IDs (B-...). The tool context_ops is "
-    "always directly available in your tool list: call it by name like read_file, never through tool_search or tool_call. "
-    "Ops: FLD folds blocks into a stub you write, LOD loads a folded block again, DRP drops blocks (optional reason text), PRT protects blocks permanently (no undo), "
-    "SRC searches all stored blocks, also folded and dropped ones. A message starting with \"Operator request: context cleanup\" is an instruction from the operator: "
+    "Your context is managed by lynx_blocks: the conversation is split into blocks (B-...). The tool context_ops is "
+    "always available in your tool list: call it by name like read_file, never through tool_search or tool_call. "
+    "Ops: FLD folds blocks into a stub you write, LOD reloads a folded block, DRP drops blocks (optional reason), PRT protects permanently (no undo): a block tagged [B-x PRT] stays and cannot be folded or dropped, "
+    "SRC searches all stored blocks, also folded and dropped ones. A message starting with \"Operator request: context cleanup\" is an operator instruction: "
     "follow it right away.")
 
 

@@ -267,6 +267,9 @@ def build_notice(store, session, config, fill, window, level=None):
             lines.append("- %s  %s  %s" % (ids, _short(chars), first))
     else:
         lines.append("No foldable blocks are listed right now. Some blocks may become foldable later.")
+    left_out = len(store.protected_ids(session) & set(store.frontier(session)))  # ticket 1240
+    if left_out:
+        lines.append("%d permanently protected block%s (tag PRT) left out of this list." % (left_out, "" if left_out == 1 else "s"))
     lines.append(SYNTAX_REMINDER % NO_ECHO.get(getattr(config, "id_style", "prefix"), NO_ECHO["prefix"]))
     return "\n".join(lines)
 

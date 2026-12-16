@@ -38,12 +38,12 @@ number into the result. If it is large, rendering the protection only in a notic
 `protected: B-a, B-b` in the cleanup notice, which sits at the end of the request and keeps the prefix).
 
 ## Acceptance Criteria
-- [ ] A protected leaf, stub and loaded block render with `PRT` in the tag in all three id styles; unprotected blocks are unchanged byte for byte.
-- [ ] An assistant text echoing `[B-x PRT]` or `⟦B-x PRT⟧` is stripped like `[B-x]`.
-- [ ] `FLD`/`DRP`/`LOD`/`PRT` accept every tolerant variant listed in item 3 with the result of the plain id, and give no error for them; a rejected line names the expected shape and shows a corrected example. `B-x PRT` is never read as text or as two ids.
-- [ ] Tool description, system prompt block and skill mention the tag; length test passes.
-- [ ] Tests in `hermes_plugin/lynx_blocks/tests` (render per style, echo strip, parser, one request with a mixed frontier); full suite green.
-- [ ] Cache effect measured and written into `1240_ticket_result.md`.
+- [x] A protected leaf, stub and loaded block render with `PRT` in the tag in all three id styles; unprotected blocks are unchanged byte for byte.
+- [x] An assistant text echoing `[B-x PRT]` or `⟦B-x PRT⟧` is stripped like `[B-x]`.
+- [x] `FLD`/`DRP`/`LOD`/`PRT` accept every tolerant variant listed in item 3 with the result of the plain id, and give no error for them; a rejected line names the expected shape and shows a corrected example. `B-x PRT` is never read as text or as two ids.
+- [x] Tool description, system prompt block and skill mention the tag; length test passes.
+- [x] Tests in `hermes_plugin/lynx_blocks/tests` (render per style, echo strip, parser, one request with a mixed frontier); full suite green.
+- [x] Cache effect measured and written into `1240_ticket_result.md`.
 
 ## Notes
 - Related code: `message_blocks.py` (`render_leaf`, `render_node`, `_TAG`, `build_request`), `tree_store.py`
