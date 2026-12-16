@@ -264,7 +264,7 @@ def test_every_rule_is_produced_by_the_code_and_named_in_the_reply(store):
 def test_rule_tags_in_the_source_are_known_rules():
     import ast
     used = set()
-    for name in ("tree_ops.py", "ops_parser.py"):
+    for name in ("tree_ops.py", "tree_ops_parts.py", "tree_ops_base.py", "ops_parser.py"):  # ticket 1260: split modules
         for node in ast.walk(ast.parse((PLUGIN / name).read_text())):
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("_Reject", "rule_tag"):
                 args = node.args[1:] if node.func.id == "_Reject" else node.args[:1]

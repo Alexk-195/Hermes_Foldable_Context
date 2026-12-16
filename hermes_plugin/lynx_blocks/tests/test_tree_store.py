@@ -101,7 +101,7 @@ def test_triggers_forbid_update_and_delete(lynx_blocks_db, table):
 
 
 def test_no_code_deletes_or_rewrites():
-    for name in ("tree_store.py", "tree_ops.py"):
+    for name in ("tree_store.py", "tree_schema.py", "tree_store_parts.py", "tree_ops.py", "tree_ops_base.py", "tree_ops_parts.py"):  # ticket 1260: split modules
         src = (PKG / name).read_text()
         assert not re.search(r"\bDELETE\s+FROM\b", src, re.I), name
         assert not re.search(r"\bUPDATE\s+\w+\s+SET\b", src, re.I), name

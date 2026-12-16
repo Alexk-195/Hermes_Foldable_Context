@@ -201,7 +201,9 @@ def test_search_and_detail_leave_everything_unchanged(world):
 
 
 def test_viewer_still_never_instantiates_store():
-    assert "Store(" not in (viewer.Path(viewer.__file__)).read_text()
+    here = viewer.Path(viewer.__file__).parent
+    for name in ("viewer.py", "viewer_blocks.py"):  # ticket 1260: the /blocks helpers moved to viewer_blocks.py
+        assert "Store(" not in (here / name).read_text()
 
 
 # ---------------------------------------------------------------- HTTP routes

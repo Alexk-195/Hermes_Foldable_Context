@@ -24,6 +24,9 @@ state, only caches of immutable data (file content, rendered text of a block).
 
 A ``Store`` uses one SQLite connection and must be used from one thread; open one ``Store`` per thread/process.
 Block IDs in this API are ints (the row numbers); use :mod:`block_id` for the ``B-`` text form.
+
+Split (ticket 1260): constants, errors and records in :mod:`tree_schema`; the index, abstract and log methods of ``Store`` in
+:mod:`tree_store_parts` (mixins). All old names are still importable from here.
 """
 import hashlib
 import json
@@ -33,180 +36,26 @@ import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
 
+# The names of tree_schema are imported again so that ``tree_store.SCHEMA``, ``tree_store.Leaf`` etc. keep working (ticket 1260).
 try:
     from . import block_id, schema_widen
     from .settings import DEFAULT_DB, load_settings
+    from .tree_schema import (BUSY_TIMEOUT_MS, EDGE_COLUMNS, EDGES_TO_INDEX, FTS_CREATE, FTS_KINDS, FTS_TABLE, FTS_TOKENIZER, INDEX_BATCH_CHARS,
+                              SCHEMA, SPAN_LIMIT, STRUCTURAL_EDGES, TABLES, TRIGGERS, USAGE_COLUMNS, NOTICE_COLUMNS, Leaf, Rendered, StoreError, _HasAbstract,
+                              split_lines, span)
+    from .tree_store_parts import AbstractsMixin, IndexMixin, LogMixin
 except ImportError:  # loaded as a top-level module (tests, loading by file path)
     import block_id
     import schema_widen
     from settings import DEFAULT_DB, load_settings
+    from tree_schema import (BUSY_TIMEOUT_MS, EDGE_COLUMNS, EDGES_TO_INDEX, FTS_CREATE, FTS_KINDS, FTS_TABLE, FTS_TOKENIZER, INDEX_BATCH_CHARS,
+                            SCHEMA, SPAN_LIMIT, STRUCTURAL_EDGES, TABLES, TRIGGERS, USAGE_COLUMNS, NOTICE_COLUMNS, Leaf, Rendered, StoreError, _HasAbstract,
+                            split_lines, span)
+    from tree_store_parts import AbstractsMixin, IndexMixin, LogMixin
 
 log = logging.getLogger("lynx_blocks.tree_store")
-
-BUSY_TIMEOUT_MS = 30000
-STRUCTURAL_EDGES = ("fold", "summary")  # parent -> children; the tree. "summary" (and kind summary, state summarized,
-# edge context below) are legacy: written by SUM until ticket 1140, never written now, kept so old databases still read
-SPAN_LIMIT = 4  # a stub lists up to this many sources; more are shown as ``B-first..B-last``
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS blocks (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session TEXT NOT NULL,
-    message_uid TEXT,
-    role TEXT,
-    kind TEXT NOT NULL CHECK (kind IN ('leaf', 'fold', 'summary', 'loaded', 'abstract')),
-    created_at REAL NOT NULL,
-    pair_of INTEGER
-);
-CREATE UNIQUE INDEX IF NOT EXISTS blocks_session_uid ON blocks (session, message_uid) WHERE message_uid IS NOT NULL;
-CREATE INDEX IF NOT EXISTS blocks_pair_of ON blocks (pair_of) WHERE pair_of IS NOT NULL;
-CREATE TABLE IF NOT EXISTS block_files (
-    block_id INTEGER PRIMARY KEY,
-    size INTEGER NOT NULL,
-    content_hash TEXT NOT NULL,
-    op_id INTEGER
-);
-CREATE TABLE IF NOT EXISTS block_state (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    block_id INTEGER NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('visible', 'folded', 'summarized', 'dropped', 'unused')),
-    node INTEGER,
-    op_id INTEGER
-);
-CREATE INDEX IF NOT EXISTS block_state_block ON block_state (block_id, id);
-CREATE TABLE IF NOT EXISTS edges (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    from_block INTEGER NOT NULL,
-    to_block INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('fold', 'summary', 'context', 'loaded_from', 'authorised_by', 'abstract_of')),
-    position INTEGER NOT NULL,
-    op_id INTEGER,
-    line_from INTEGER,
-    line_to INTEGER,
-    line_total INTEGER
-);
-CREATE INDEX IF NOT EXISTS edges_from ON edges (from_block, kind, position);
-CREATE TABLE IF NOT EXISTS frontier (
-    session TEXT NOT NULL,
-    op_id INTEGER NOT NULL,
-    position INTEGER NOT NULL,
-    block_id INTEGER NOT NULL,
-    PRIMARY KEY (session, op_id, position)
-);
-CREATE TABLE IF NOT EXISTS ops (
-    op_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session TEXT NOT NULL,
-    turn INTEGER,
-    code TEXT NOT NULL,
-    raw TEXT NOT NULL,
-    parsed TEXT,
-    author TEXT NOT NULL,
-    result TEXT NOT NULL CHECK (result IN ('applied', 'rejected')),
-    reason TEXT NOT NULL,
-    fill_before INTEGER,
-    fill_after INTEGER,
-    created_at REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ops_session ON ops (session, op_id);
-CREATE TABLE IF NOT EXISTS usage (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session TEXT NOT NULL,
-    api_call INTEGER,
-    prompt_tokens INTEGER,
-    cache_read_tokens INTEGER,
-    cache_write_tokens INTEGER,
-    rendered_size INTEGER,
-    created_at REAL NOT NULL,
-    window_tokens INTEGER,
-    op_id INTEGER,
-    source TEXT NOT NULL DEFAULT 'main'
-);
-CREATE TABLE IF NOT EXISTS commits (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session TEXT NOT NULL,
-    op_id INTEGER NOT NULL,
-    rows INTEGER,
-    created_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS notices (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('notice', 'rearm')),
-    place TEXT,
-    fill_tokens INTEGER,
-    line_tokens INTEGER,
-    window_tokens INTEGER,
-    created_at REAL NOT NULL,
-    step INTEGER
-);
-CREATE INDEX IF NOT EXISTS notices_session ON notices (session, id);
-CREATE TABLE IF NOT EXISTS protections (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session TEXT NOT NULL,
-    block_id INTEGER NOT NULL,
-    op_id INTEGER,
-    created_at REAL NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS protections_session_block ON protections (session, block_id);
-"""
-# columns added to ``usage`` after the first release (ticket 1017); ``_init_schema`` adds them to an older database
-# ``notice_chars`` (ticket 1070): characters of the request-only cleanup notice that request carried (not in the frontier)
-USAGE_COLUMNS = (("window_tokens", "INTEGER"), ("op_id", "INTEGER"), ("source", "TEXT NOT NULL DEFAULT 'main'"),
-                 ("notice_chars", "INTEGER"))
-# column added to ``notices`` (ticket 1022): the notice step reached (NULL in older rows: 1 for ``notice``, 0 for ``rearm``)
-NOTICE_COLUMNS = (("step", "INTEGER"),)
-# columns added to ``edges`` (ticket 1020): the line range of a partial ``loaded_from`` edge (NULL = the whole block);
-# ``line_total`` is the block's line count at that time. Indexed by target for the "already in the context" check.
-EDGE_COLUMNS = (("line_from", "INTEGER"), ("line_to", "INTEGER"), ("line_total", "INTEGER"))
-EDGES_TO_INDEX = "CREATE INDEX IF NOT EXISTS edges_to ON edges (to_block, kind)"
-# full-text index (ticket 1110): contentless FTS5 table, rowid = block number, text read from the block files. It is
-# no member of TABLES (no append-only trigger: it is a derived index, rebuildable from the files) and is filled when a
-# block is written and, for older blocks, lazily by :meth:`Store.index_pending`.
-FTS_TABLE = "blocks_fts"
-FTS_TOKENIZER = "porter unicode61 remove_diacritics 2"
-FTS_CREATE = ("CREATE VIRTUAL TABLE IF NOT EXISTS %s USING fts5(text, content='', tokenize='%s')"
-              % (FTS_TABLE, FTS_TOKENIZER))
-FTS_KINDS = ("leaf", "fold", "summary", "abstract")  # kinds whose text is indexed (not ``loaded`` copies)
-INDEX_BATCH_CHARS = 400000  # text indexed per write transaction of the backfill (keeps the write lock short)
-TABLES = ("blocks", "block_files", "block_state", "edges", "frontier", "ops", "usage", "commits", "notices", "protections")
-TRIGGERS = "".join(
-    "CREATE TRIGGER IF NOT EXISTS %s_no_%s BEFORE %s ON %s BEGIN SELECT RAISE(ABORT, 'lynx_blocks: append-only'); END;\n"
-    % (t, w.lower(), w, t) for t in TABLES for w in ("UPDATE", "DELETE"))
-
-
-class _HasAbstract(Exception):
-    """Inside :meth:`Store.add_abstract`: the leaf got an abstract between the check and the write transaction."""
-
-
-class StoreError(Exception):
-    """A storage problem (not a rejected op): e.g. a block file is in the way."""
-
-
-@dataclass
-class Leaf:
-    """A message to register: ``pair_uid`` = ``message_uid`` of the assistant message that holds the tool call
-    when this leaf is its tool result (the call and its results form one pair that is never split)."""
-
-    role: str
-    content: str
-    message_uid: str
-    pair_uid: Optional[str] = None
-
-
-@dataclass
-class Rendered:
-    """One frontier node as the LLM sees it: ``text`` starts with ``[B-x...]``; ``role`` only for leaves."""
-
-    block_id: int
-    kind: str
-    role: Optional[str]
-    text: str
-    protected: bool = False  # ticket 1240: permanently protected (PRT); the tag in ``text`` reads ``[B-x PRT]``
-
 
 def db_path_from_env():
     """Effective database path: environment, config file, then the machine-wide default."""
@@ -217,21 +66,6 @@ def blocks_dir_for(db_path):
     """Block files directory for a database: ``<db stem>.blocks/`` next to the database file (ticket 1033)."""
     db_path = Path(db_path).expanduser()
     return db_path.parent / (db_path.stem + ".blocks")
-
-
-def split_lines(text):
-    """Lines of a block text, numbered from 1 by the position in the list: split at ``\\n``; one trailing newline does
-    not add an empty last line."""
-    lines = text.split("\n")
-    if len(lines) > 1 and lines[-1] == "":
-        lines.pop()
-    return lines
-
-
-def span(ids):
-    """Source IDs for a stub: ``B-a,B-b`` up to SPAN_LIMIT, else ``B-first..B-last`` (informational only)."""
-    names = [block_id.encode(i) for i in ids]
-    return ",".join(names) if len(names) <= SPAN_LIMIT else "%s..%s" % (names[0], names[-1])
 
 
 def _write_block_file(path, data):
@@ -303,7 +137,7 @@ class _Tx:
                               [(session, op_id, pos, bid) for pos, bid in enumerate(ids)])
 
 
-class Store:
+class Store(IndexMixin, AbstractsMixin, LogMixin):
     """The knowledge tree: open with ``Store()`` (effective machine-wide path) or ``Store(db_path)``."""
 
     def __init__(self, db_path=None):
@@ -458,65 +292,6 @@ class Store:
                    if not self.block_path(r[0]).exists()]
         return sorted(broken)
 
-    # ------------------------------------------------------------------ full-text index (ticket 1110)
-
-    def index_text(self, bid, text):
-        """Add block ``bid`` (kinds in ``FTS_KINDS``) to the full-text index with ``text``; no-op if it is indexed
-        already, of another kind, or FTS5 is missing. Called inside the write transaction that writes the block; a failure
-        is logged and never fails the write (the backfill indexes the block later)."""
-        if not self.fts:
-            return
-        try:
-            row = self.conn.execute("SELECT kind FROM blocks WHERE id = ?", (bid,)).fetchone()
-            if not row or row[0] not in FTS_KINDS:
-                return
-            if self.conn.execute("SELECT 1 FROM %s WHERE rowid = ?" % FTS_TABLE, (bid,)).fetchone():
-                return
-            self.conn.execute("INSERT INTO %s (rowid, text) VALUES (?, ?)" % FTS_TABLE, (bid, text))
-        except sqlite3.Error:
-            log.exception("could not index block %s", bid)
-
-    def _unindexed_sql(self, limit=None):
-        return ("SELECT b.id FROM blocks b JOIN block_files f ON f.block_id = b.id WHERE b.kind IN (%s) "
-                "AND NOT EXISTS (SELECT 1 FROM %s x WHERE x.rowid = b.id) ORDER BY b.id DESC%s"
-                % (",".join("'%s'" % k for k in FTS_KINDS), FTS_TABLE, " LIMIT %d" % limit if limit else ""))
-
-    def unindexed_count(self):
-        """Blocks with a file that are not in the full-text index yet (0 without FTS5); unreadable files are not counted."""
-        if not self.fts:
-            return 0
-        return len([r[0] for r in self.conn.execute(self._unindexed_sql()) if r[0] not in self._unindexable])
-
-    def index_pending(self, budget=3.0):
-        """Index existing blocks that are missing from the full-text index (migration of older databases), newest first,
-        until none is left or ``budget`` seconds are used. Resumable (the index itself is the progress record) and gentle:
-        the files are read outside any transaction and each batch of about ``INDEX_BATCH_CHARS`` characters is one short write
-        transaction. Returns the number of blocks indexed in this call. Must not be called inside a transaction."""
-        if not self.fts:
-            return 0
-        start, done = time.monotonic(), 0
-        while time.monotonic() - start < budget:
-            ids = [r[0] for r in self.conn.execute(self._unindexed_sql(500)) if r[0] not in self._unindexable]
-            batch, chars = [], 0
-            for bid in ids:
-                try:
-                    text = self.content(bid)
-                except (OSError, UnicodeError):
-                    self._unindexable.add(bid)
-                    continue
-                self._content.pop(bid, None)  # do not keep a whole database worth of text in the cache
-                batch.append((bid, text))
-                chars += len(text)
-                if chars >= INDEX_BATCH_CHARS or time.monotonic() - start >= budget:
-                    break
-            if not batch:
-                break
-            with self.transaction():
-                for bid, text in batch:
-                    self.index_text(bid, text)
-            done += len(batch)
-        return done
-
     # ------------------------------------------------------------------ block files
 
     def block_path(self, bid):
@@ -647,54 +422,6 @@ class Store:
         return "[%s%s:%d-%d of %d] %s" % (label, block_id.encode(bid), first, last, len(lines),
                                           "\n".join(lines[first - 1:last]))
 
-    def abstract_of(self, bid):
-        """The abstract block (ticket 1025) of leaf ``bid`` (the newest, if there are several), or None."""
-        row = self.conn.execute("SELECT from_block FROM edges WHERE to_block = ? AND kind = 'abstract_of' "
-                                "ORDER BY id DESC LIMIT 1", (bid,)).fetchone()
-        return row[0] if row else None
-
-    def abstract_text(self, bid):
-        """The text of the abstract of ``bid``, or None (none written yet, or the file is unreadable)."""
-        a = self.abstract_of(bid)
-        if a is None:
-            return None
-        try:
-            return self.content(a)
-        except OSError:
-            return None
-
-    def pending_abstracts(self, session, min_chars, limit=20, skip=()):
-        """Leaves of ``session`` above ``min_chars`` characters that have no abstract yet, newest first, at most ``limit``;
-        ``skip``: block numbers to leave out (work in flight, recent failures). Derived from the database alone."""
-        out = []
-        rows = self.conn.execute(
-            "SELECT b.id FROM blocks b JOIN block_files f ON f.block_id = b.id WHERE b.session = ? AND b.kind = 'leaf' "
-            "AND f.size > ? AND NOT EXISTS (SELECT 1 FROM edges e WHERE e.to_block = b.id AND e.kind = 'abstract_of') "
-            "ORDER BY b.id DESC", (session, min_chars))
-        for (bid,) in rows:
-            if bid not in skip:
-                out.append(bid)
-                if len(out) >= limit:
-                    break
-        return out
-
-    def add_abstract(self, session, leaf, text):
-        """Store ``text`` as the abstract of ``leaf``: reserve a number, write the block file, then one transaction for
-        ``block_files``, state and the ``abstract_of`` edge (1014 write order). The abstract is no frontier node and writes no
-        ``ops`` row. Returns the new block number, or None when the leaf has an abstract already (another process was faster)."""
-        if self.abstract_of(leaf) is not None:
-            return None
-        [(bid, _)] = self.reserve(session, [("abstract", None, None, None)])
-        try:
-            with self.transaction([bid]) as tx:
-                if tx.conn.execute("SELECT 1 FROM edges WHERE to_block = ? AND kind = 'abstract_of'", (leaf,)).fetchone():
-                    raise _HasAbstract()
-                tx.new_block(bid, text, None)
-                tx.add_edge(bid, leaf, "abstract_of", 0, None)
-        except _HasAbstract:
-            return None
-        return bid
-
     def children(self, bid):
         """Children of an inner node (the blocks it replaced), one level; empty for leaves and loaded blocks."""
         return self.targets(bid, "fold") + self.targets(bid, "summary")
@@ -775,74 +502,6 @@ class Store:
     def fill_chars(self, session, op_id=None):
         """Size of the rendered frontier in characters (the caller estimates tokens)."""
         return self._fill(self._frontier_ids(session, op_id))
-
-    # ------------------------------------------------------------------ logs
-
-    def log_usage(self, session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, rendered_size,
-                  window_tokens=None, op_id=None, source="main", notice_chars=0):
-        """Append one per-API-call metrics row. ``source``: ``main`` (a request of the agent) or ``sum`` (the
-        summariser call; its ``prompt_tokens`` are the input tokens). ``window_tokens``: context window of the model;
-        ``op_id``: newest op of the session when the row was written (the frontier the request was built from);
-        ``notice_chars``: size of the request-only notice that was appended to the request (ticket 1070)."""
-        with self.transaction() as tx:
-            tx.conn.execute(
-                "INSERT INTO usage (session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, "
-                "rendered_size, created_at, window_tokens, op_id, source, notice_chars) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (session, api_call, prompt_tokens, cache_read_tokens, cache_write_tokens, rendered_size, time.time(),
-                 window_tokens, op_id, source, notice_chars or 0))
-
-    def last_usage(self, session):
-        """The newest ``usage`` row of a request of the agent (not a summariser call) as a dict, or None."""
-        row = self.conn.execute("SELECT * FROM usage WHERE session = ? AND source = 'main' ORDER BY id DESC LIMIT 1",
-                                (session,)).fetchone()
-        return dict(row) if row else None
-
-    def last_window(self, session):
-        """Context window (tokens) recorded with the newest usage row that has one, or None."""
-        row = self.conn.execute("SELECT window_tokens FROM usage WHERE session = ? AND window_tokens > 0 "
-                                "ORDER BY id DESC LIMIT 1", (session,)).fetchone()
-        return row[0] if row else None
-
-    def record_commit(self, session, op_id, rows):
-        """Log that Hermes accepted a durable commit: its stored rows now contain the frontier as of op ``op_id``
-        (``rows`` = number of stored rows written)."""
-        with self.transaction() as tx:
-            tx.conn.execute("INSERT INTO commits (session, op_id, rows, created_at) VALUES (?,?,?,?)",
-                            (session, op_id, rows, time.time()))
-
-    def last_commit(self, session):
-        """Op ID of the newest accepted commit of the session (0 if none)."""
-        return self.conn.execute("SELECT COALESCE(MAX(op_id), 0) FROM commits WHERE session = ?", (session,)).fetchone()[0]
-
-    def usage_count(self, session):
-        """Number of ``usage`` rows of the session (so the next API call number is this + 1, across instances)."""
-        return self.conn.execute("SELECT COUNT(*) FROM usage WHERE session = ?", (session,)).fetchone()[0]
-
-    def last_notice(self, session):
-        """The newest ``notices`` row of the session as a dict, or None. ``kind`` ``notice``: a cleanup notice was given
-        and the fill has not been seen below the line since; ``rearm``: it was, the next crossing notifies again."""
-        row = self.conn.execute("SELECT * FROM notices WHERE session = ? ORDER BY id DESC LIMIT 1", (session,)).fetchone()
-        return dict(row) if row else None
-
-    def add_notice(self, session, kind, place, fill_tokens, line_tokens, window_tokens, only_after=None, step=None):
-        """Append a ``notices`` row. ``only_after``: the id of the newest row the caller saw (0 = none); the row is
-        written only if it is still the newest, in one transaction, so two instances never both notify. ``step``: the
-        notice step this row stands for (1 = first crossing of the line, 2 = one further step, ...; for ``rearm`` the step
-        the fill fell back to, 0 = below the line). Returns True when written."""
-        with self.transaction() as tx:
-            if only_after is not None:
-                cur = tx.conn.execute("SELECT COALESCE(MAX(id), 0) FROM notices WHERE session = ?", (session,)).fetchone()[0]
-                if cur != only_after:
-                    return False
-            tx.conn.execute("INSERT INTO notices (session, kind, place, fill_tokens, line_tokens, window_tokens, created_at, "
-                            "step) VALUES (?,?,?,?,?,?,?,?)",
-                            (session, kind, place, fill_tokens, line_tokens, window_tokens, time.time(), step))
-        return True
-
-    def op_log(self, session):
-        """All ops of the session (applied and rejected) as dicts, oldest first."""
-        return [dict(r) for r in self.conn.execute("SELECT * FROM ops WHERE session = ? ORDER BY op_id", (session,))]
-
 
 def open_store(db_path=None):
     """Open (and initialise) the store using config/environment precedence; ``blocks/`` is stored alongside it."""

@@ -263,7 +263,7 @@ def test_reads_leave_database_and_files_unchanged(lynx_blocks_db):
 
 
 def test_viewer_never_uses_store():
-    src = (PKG / "viewer.py").read_text()
+    src = (PKG / "viewer.py").read_text() + (PKG / "viewer_blocks.py").read_text()  # ticket 1260: _connect moved
     assert "Store(" not in src and "mode=ro" in src
 
 

@@ -73,7 +73,7 @@ The rules under which an op line is rejected are written in the text the model r
 | `pair` | a tool call and its result are handled together (both IDs or neither; with `id_style` `tools_only` the partner is added automatically unless it is protected) | `tree_ops._Call.check_removable` |
 | `context` | only blocks in the current context can be folded or dropped (a folded or dropped block needs `LOD` first); unknown IDs; both ends of a range must be in the context, the first before the last | `tree_ops._Call.resolve` |
 | `limit` | more than `ops.max_ids` (200) IDs in a list or resolved range, more than `ops.max_ops` (50) ops per call, a stub or text longer than `ops.max_text` (1500; the model is told 500) | `ops_parser`, `tree_ops._Call.resolve` |
-| `load` | `LOD` above the room before the cleanup line, or nothing to load | `tree_ops._Call.load` |
+| `load` | `LOD` above the room before the cleanup line, or nothing to load | `tree_ops_parts.LoadMixin.load` (used by `tree_ops._Call`) |
 
 Syntax errors (unknown op, missing IDs or stub, bad ID) carry the usage and an example line instead of a rule. Parsing of model input stays tolerant (ticket 1240); `LST` adds no new error for input whose intent is clear.
 
